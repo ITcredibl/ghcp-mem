@@ -160,11 +160,11 @@ These are adjacent, not equivalent:
 | Memory lifecycle states + branch-confined validity | ✅ (8 states, enforced transitions; sub-`merged` memories never leak across branches) | ❌ | ❌ | ❌ | ❌ | ❌ |
 | Decision outcome tracking ("did it work") | ✅ (append-only, attributed, regression-aware ranking) | ❌ | ❌ | ❌ | ❌ | ❌ |
 | Attributed authorship + agent-private scope | ✅ (`kind:name` authors; agent-scoped rows served only to their author) | ❌ | ❌ | ❌ | ❌ | ❌ |
-| Committed org memory policy | ✅ (`.github/memory/policy.json`, fail-closed on the MCP write surface) | ❌ | ❌ | ❌ | ❌ | ❌ |
+| Committed org memory policy | ✅ (`.github/memory/policy.json`, enforced on MCP reads and writes when `GHCP_MEM_POLICY_FILE` is set; fail-closed when invalid) | ❌ | ❌ | ❌ | ❌ | ❌ |
 | Budgeted context compiler with omission receipts | ✅ (`ghcpMem_compile`) | ❌ | ❌ | ❌ | ❌ | ❌ |
 | MCP resources + prompts (not just tools) | ✅ (`memory://` resources, 4 prompts; protocol negotiation 2024-11-05 → 2026-07-28; structured tool outputs) | ❌ | ❌ | ❌ | ❌ | ❌ |
 | Encrypted at rest (user-held key) | ✅ (AES-256-GCM, keychain or passphrase; encrypted team-sync bundles) | ❌ | ❌ | ❌ | ❌ | ❌ |
-| Formal test suite | ✅ (774 `node:test` cases + synthetic and curated eval gates + bench + CI matrix ubuntu×windows) | ✅ (vitest) | 🟡 | 🟡 | ✅ (231 tests, historical snapshot) | Not independently audited in this refresh |
+| Formal test suite | ✅ (777 `node:test` cases + synthetic and curated eval gates + bench + CI matrix ubuntu×windows) | ✅ (vitest) | 🟡 | 🟡 | ✅ (231 tests, historical snapshot) | Not independently audited in this refresh |
 
 </details>
 

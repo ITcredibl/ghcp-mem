@@ -57,9 +57,15 @@ import {
   pathBetween,
 } from './knowledgeGraph';
 import { isLifecycleState, LIFECYCLE_STATES, transitionLifecycle } from './lifecycle';
-import { filterByScope, normalizeScopeStamp, parseAuthor, SCOPE_LEVELS } from './memoryScope';
+import {
+  canReadScoped,
+  formatAuthor,
+  normalizeScopeStamp,
+  parseAuthor,
+  SCOPE_LEVELS,
+} from './memoryScope';
 import { OUTCOME_STATUSES, recordOutcome } from './outcomes';
-import { defaultPolicy, evaluateWrite, parsePolicy } from './orgPolicy';
+import { defaultPolicy, evaluateRead, evaluateWrite, parsePolicy } from './orgPolicy';
 import { ensureTrustMigrated, originTrust } from './teamSync';
 import { retrieve, RetrievalAdapters, RetrievalOutcome } from './retrieval';
 import { budgetResults, estimatedContextTokens } from './contextBudget';
@@ -985,6 +991,58 @@ async function loadOrgPolicy(): Promise<ReturnType<typeof defaultPolicy>> {
   return parsePolicy(raw);
 }
 
+/** Reader identity from the trusted launcher env; a malformed value reads as anonymous. */
+function readAccessor(): string | undefined {
+  const raw = process.env.GHCP_MEM_AGENT_ID;
+  if (!raw) return undefined;
+  try {
+    return formatAuthor(parseAuthor(raw));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The single read-authorization view behind every MCP read: tools, task
+ * context, resources and derived lessons. Writes keep the raw store because
+ * they persist it back, so only reads go through this view.
+ *
+ * A session is visible when it is not retracted and the reader may see it under
+ * agent privacy, repository scope and the organization read policy. A lesson is
+ * withheld when any supporting session is not visible to the reader.
+ */
+function authorizedReadView(
+  db: StoredDatabase,
+  policy: ReturnType<typeof defaultPolicy>,
+): { sessions: StoredSession[]; lessons: NonNullable<StoredDatabase['lessons']> } {
+  const reader = readAccessor();
+  const repoScope = process.env.GHCP_MEM_REPO_SCOPE;
+  // The policy decision depends only on scope level and reader, so evaluate once per level.
+  const policyByLevel = new Map<string, boolean>();
+  const policyAllows = (session: StoredSession): boolean => {
+    const level = session.scopeLevel ?? 'repository';
+    let allowed = policyByLevel.get(level);
+    if (allowed === undefined) {
+      allowed = evaluateRead(policy, session, reader).allowed;
+      policyByLevel.set(level, allowed);
+    }
+    return allowed;
+  };
+  const visible = (session: StoredSession): boolean =>
+    canReadScoped(session, { author: reader }) &&
+    policyAllows(session) &&
+    (!repoScope || session.repoScope === repoScope || session.workspaceId === repoScope);
+  const hidden = new Set(db.sessions.filter((session) => !visible(session)).map((s) => s.id));
+  return {
+    sessions: db.sessions.filter((session) => !session.retracted && visible(session)),
+    lessons: (db.lessons ?? []).filter(
+      (lesson) =>
+        (!repoScope || lesson.scope === repoScope) &&
+        !(lesson.sources ?? []).some((id) => hidden.has(id)),
+    ),
+  };
+}
+
 /** Atomically write `db` back to disk (same rename pattern as the extension). */
 async function saveDatabase(db: StoredDatabase): Promise<void> {
   const p = storePath();
@@ -1099,15 +1157,22 @@ async function handleCall(name: string, args: any): Promise<any> {
       await handleTaskTool(name, args, {
         memories: async (task, principal, scope) => {
           const source = await loadDatabase();
-          const sessions = source.sessions.filter(
-            (session) =>
-              session.repoScope === principal.repoScope &&
-              session.branchName === scope.branch &&
-              !session.retracted &&
-              !session.supersededBy &&
-              !session.lowQuality,
+          const { sessions } = authorizedReadView(source, await loadOrgPolicy());
+          return searchSessions(
+            {
+              ...source,
+              sessions: sessions.filter(
+                (session) =>
+                  session.repoScope === principal.repoScope &&
+                  session.branchName === scope.branch &&
+                  !session.supersededBy &&
+                  !session.lowQuality,
+              ),
+            },
+            task.goal,
+            {},
+            10,
           );
-          return searchSessions({ ...source, sessions }, task.goal, {}, 10);
         },
       }),
     );
@@ -1123,17 +1188,9 @@ async function handleCall(name: string, args: any): Promise<any> {
     'ghcpMem_record_outcome',
   ]);
   if (!writeTools.has(name)) {
-    db.sessions = db.sessions.filter((session) => !session.retracted);
-    // Agent-scoped memories are private to their author. The caller's identity
-    // comes from the trusted launcher env, never from tool arguments.
-    db.sessions = filterByScope(db.sessions, { author: process.env.GHCP_MEM_AGENT_ID });
-    const scope = process.env.GHCP_MEM_REPO_SCOPE;
-    if (scope) {
-      db.sessions = db.sessions.filter(
-        (session) => session.repoScope === scope || session.workspaceId === scope,
-      );
-      db.lessons = (db.lessons ?? []).filter((lesson) => lesson.scope === scope);
-    }
+    const view = authorizedReadView(db, await loadOrgPolicy());
+    db.sessions = view.sessions;
+    db.lessons = view.lessons;
   }
   const clamp = (n: any, def: number, max: number) => {
     const v = typeof n === 'number' ? Math.floor(n) : def;
@@ -1670,20 +1727,8 @@ export const RESOURCES = [
   },
 ] as const;
 
-async function readableSessions(): Promise<StoredSession[]> {
-  const db = await loadDatabase();
-  let sessions = db.sessions.filter((session) => !session.retracted);
-  sessions = filterByScope(sessions, { author: process.env.GHCP_MEM_AGENT_ID });
-  const scope = process.env.GHCP_MEM_REPO_SCOPE;
-  if (scope)
-    sessions = sessions.filter(
-      (session) => session.repoScope === scope || session.workspaceId === scope,
-    );
-  return sessions;
-}
-
 async function readResource(uri: string): Promise<string> {
-  const sessions = await readableSessions();
+  const { sessions, lessons } = authorizedReadView(await loadDatabase(), await loadOrgPolicy());
   switch (uri) {
     case 'memory://repo/decisions': {
       const lines = ['# Remembered decisions', ''];
@@ -1700,12 +1745,9 @@ async function readResource(uri: string): Promise<string> {
       return lines.length > 2 ? lines.join('\n') : '# Remembered decisions\n\n_None stored yet._';
     }
     case 'memory://repo/lessons': {
-      const db = await loadDatabase();
-      const lessons = rankLessons(db.lessons ?? []);
-      return lessons.length
-        ? ['# Consolidated lessons', '', ...lessons.map((l) => `- [${l.kind}] ${l.text}`)].join(
-            '\n',
-          )
+      const ranked = rankLessons(lessons);
+      return ranked.length
+        ? ['# Consolidated lessons', '', ...ranked.map((l) => `- [${l.kind}] ${l.text}`)].join('\n')
         : '# Consolidated lessons\n\n_None derived yet._';
     }
     case 'memory://repo/recent': {

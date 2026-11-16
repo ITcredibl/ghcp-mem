@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { generateKey, serializeDb, deserializeDb, isEncryptedEnvelope } from '../storageCrypto';
 import { searchSessions, timelineSessions, TOOLS, redactPersistedStrings } from '../mcpServer';
 
@@ -308,6 +308,271 @@ test('MCP serializes pipelined writes and hides retractions on every ordinary re
     .map((line) => JSON.parse(line));
   assert.equal(JSON.parse(replies[2].result.content[0].text).count, 2);
   assert.ok(JSON.parse(replies[3].result.content[0].text).error);
+});
+
+const READER_ENV = [
+  'GHCP_MEM_AGENT_ID',
+  'GHCP_MEM_REPO_SCOPE',
+  'GHCP_MEM_POLICY_FILE',
+  'GHCP_MEM_TASK_KEY',
+  'GHCP_MEM_TASK_ALLOW_PLAINTEXT',
+  'GHCP_MEM_TASK_ACTOR',
+  'GHCP_MEM_TASK_WORKTREE',
+  'GHCP_MEM_ALLOW_MCP_WRITE',
+  'GHCP_MEM_READONLY',
+];
+
+/** Launcher env with no inherited reader, policy, task or write configuration. */
+function mcpEnv(overrides: Record<string, string>): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, GHCP_MEM_SEMANTIC: 'off' };
+  for (const key of READER_ENV) delete env[key];
+  return { ...env, ...overrides };
+}
+
+function runMcp(env: NodeJS.ProcessEnv, requests: object[]): Map<number, any> {
+  const child = spawnSync(process.execPath, [join(__dirname, '..', 'mcpServer.js')], {
+    input: requests.map((request) => JSON.stringify(request)).join('\n') + '\n',
+    encoding: 'utf8',
+    timeout: 20000,
+    env,
+  });
+  assert.equal(child.status, 0, child.stderr);
+  return new Map(
+    child.stdout
+      .trim()
+      .split('\n')
+      .map((line): [number, any] => {
+        const reply = JSON.parse(line);
+        return [reply.id, reply];
+      }),
+  );
+}
+
+test('MCP reads honor agent privacy and the organization read policy on tools and resources', (context) => {
+  const directory = mkdtempSync(join(tmpdir(), 'ghcp-mem-read-policy-'));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  const store = join(directory, 'sessions.json');
+  const policy = join(directory, 'policy.json');
+  writeFileSync(
+    store,
+    JSON.stringify({
+      version: 2,
+      sessions: [
+        {
+          ...mkSession({ id: 'team-note', summary: 'zanzibar signing key rotation' }),
+          scopeLevel: 'team',
+          author: 'human:fixture',
+        },
+      ],
+      lastUpdated: 0,
+    }),
+  );
+  writeFileSync(
+    policy,
+    JSON.stringify({ version: 1, scopes: { team: { read: ['human'], write: 'all' } } }),
+  );
+  const search = {
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'tools/call',
+    params: { name: 'ghcpMem_search', arguments: { query: 'zanzibar' } },
+  };
+  const restricted = runMcp(
+    mcpEnv({
+      GHCP_MEM_STORE_PATH: store,
+      GHCP_MEM_POLICY_FILE: policy,
+      GHCP_MEM_AGENT_ID: 'agent:reviewer',
+    }),
+    [
+      {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'ghcpMem_get', arguments: { id: 'team-note' } },
+      },
+      search,
+      { jsonrpc: '2.0', id: 3, method: 'resources/read', params: { uri: 'memory://repo/recent' } },
+    ],
+  );
+  for (const id of [1, 2, 3]) {
+    assert.ok(
+      !JSON.stringify(restricted.get(id)).includes('signing key rotation'),
+      `reply ${id} exposed a memory the policy denies`,
+    );
+  }
+  const permitted = runMcp(
+    mcpEnv({
+      GHCP_MEM_STORE_PATH: store,
+      GHCP_MEM_POLICY_FILE: policy,
+      GHCP_MEM_AGENT_ID: 'human:auditor',
+    }),
+    [search],
+  );
+  assert.ok(JSON.stringify(permitted.get(2)).includes('signing key rotation'));
+});
+
+test('MCP task context excludes memories private to another agent', (context) => {
+  const directory = mkdtempSync(join(tmpdir(), 'ghcp-mem-task-scope-'));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  const worktree = join(directory, 'worktree');
+  mkdirSync(worktree);
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: worktree });
+  execFileSync(
+    'git',
+    [
+      '-c',
+      'user.name=ghcp-test',
+      '-c',
+      'user.email=ghcp-test@example.invalid',
+      '-c',
+      'commit.gpgsign=false',
+      'commit',
+      '-q',
+      '--allow-empty',
+      '-m',
+      'init',
+    ],
+    { cwd: worktree },
+  );
+  const store = join(directory, 'sessions.json');
+  const scoped = { repoScope: 'fixture-repo', branchName: 'main', scopeLevel: 'agent' };
+  writeFileSync(
+    store,
+    JSON.stringify({
+      version: 2,
+      sessions: [
+        {
+          ...mkSession({
+            id: 'other-private',
+            summary: 'agent-private handoff zanzibar rotation plan',
+          }),
+          ...scoped,
+          author: 'agent:other',
+        },
+        {
+          ...mkSession({
+            id: 'own-note',
+            summary: 'reviewer-owned handoff zanzibar rotation notes',
+          }),
+          ...scoped,
+          author: 'agent:reviewer',
+        },
+      ],
+      lastUpdated: 0,
+    }),
+  );
+  const env = mcpEnv({
+    GHCP_MEM_STORE_PATH: store,
+    GHCP_MEM_AGENT_ID: 'agent:reviewer',
+    GHCP_MEM_REPO_SCOPE: 'fixture-repo',
+    GHCP_MEM_TASK_ACTOR: 'agent:reviewer',
+    GHCP_MEM_TASK_WORKTREE: worktree,
+    GHCP_MEM_TASK_PATH: join(directory, 'tasks'),
+    GHCP_MEM_TASK_ALLOW_PLAINTEXT: 'true',
+    GHCP_MEM_ALLOW_MCP_WRITE: 'true',
+    GHCP_MEM_READONLY: 'false',
+  });
+  const started = runMcp(env, [
+    {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: {
+        name: 'ghcpMem_start_task',
+        arguments: {
+          requestId: 'scope-start-1',
+          goal: 'zanzibar rotation',
+          acceptanceCriteria: [{ id: 'rotation-1', text: 'rotation checked' }],
+        },
+      },
+    },
+  ]);
+  const taskId = JSON.parse(started.get(1).result.content[0].text).id;
+  assert.equal(typeof taskId, 'string');
+  const compiled = runMcp(env, [
+    {
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: { name: 'ghcpMem_compile_context', arguments: { taskId, maxTokens: 4096 } },
+    },
+  ]);
+  const packet = compiled.get(2).result.content[0].text;
+  assert.ok(packet.includes('reviewer-owned handoff'));
+  assert.ok(!packet.includes('agent-private handoff'));
+});
+
+test('MCP derived lessons are withheld unless every supporting memory is visible to the reader', (context) => {
+  const directory = mkdtempSync(join(tmpdir(), 'ghcp-mem-lesson-scope-'));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  const store = join(directory, 'sessions.json');
+  const scoped = { repoScope: 'fixture-repo', branchName: 'main', scopeLevel: 'agent' };
+  const lesson = (id: string, text: string, scope: string, sources: string[]) => ({
+    id,
+    kind: 'semantic',
+    text,
+    scope,
+    tags: [],
+    sources,
+    supportCount: sources.length,
+    confidence: 0.8,
+    createdAt: 0,
+    updatedAt: Date.now(),
+  });
+  writeFileSync(
+    store,
+    JSON.stringify({
+      version: 2,
+      sessions: [
+        {
+          ...mkSession({ id: 'private-note', summary: 'agent-private note' }),
+          ...scoped,
+          author: 'agent:other',
+        },
+        {
+          ...mkSession({ id: 'own-note', summary: 'reviewer note' }),
+          ...scoped,
+          author: 'agent:reviewer',
+        },
+      ],
+      lessons: [
+        lesson('shared', 'shared lesson zanzibar rotation', 'fixture-repo', ['own-note']),
+        lesson('restricted', 'restricted lesson zanzibar rotation', 'fixture-repo', [
+          'own-note',
+          'private-note',
+        ]),
+        lesson('other-repo', 'other repository lesson zanzibar rotation', 'other-repo', [
+          'own-note',
+        ]),
+      ],
+      lastUpdated: 0,
+    }),
+  );
+  const replies = runMcp(
+    mcpEnv({
+      GHCP_MEM_STORE_PATH: store,
+      GHCP_MEM_AGENT_ID: 'agent:reviewer',
+      GHCP_MEM_REPO_SCOPE: 'fixture-repo',
+    }),
+    [
+      {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'ghcpMem_lessons', arguments: {} },
+      },
+      { jsonrpc: '2.0', id: 2, method: 'resources/read', params: { uri: 'memory://repo/lessons' } },
+    ],
+  );
+  for (const id of [1, 2]) {
+    const text = JSON.stringify(replies.get(id));
+    assert.ok(text.includes('shared lesson'), `reply ${id} withheld a visible lesson`);
+    assert.ok(!text.includes('restricted lesson'), `reply ${id} exposed a restricted lesson`);
+    assert.ok(
+      !text.includes('other repository lesson'),
+      `reply ${id} exposed another repository lesson`,
+    );
+  }
 });
 
 test('MCP supports bounded discovery, batched detail, and runtime schema rejection', (context) => {

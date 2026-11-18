@@ -79,6 +79,15 @@ jobs:
       - name: Curated retrieval quality gate
         run: npm run eval:gold
 
+      - name: Paraphrase eval gate
+        run: npm run eval:paraphrase
+
+      - name: Development eval gate
+        run: npm run eval:dev
+
+      - name: Frozen eval gate
+        run: npm run eval:frozen
+
       - name: Search-latency benchmark (smoke)
         run: npm run bench
         env:
@@ -98,6 +107,35 @@ jobs:
           name: ghcp-mem-${{ matrix.os }}.vsix
           path: ghcp-mem.vsix
           retention-days: 14
+
+  # Model-dependent tests. The build job skips them because it does not download the
+  # model. This job downloads the pinned, checksum-verified assets and sets
+  # GHCP_MEM_REQUIRE_SEMANTIC=1, so the tests must run, and a missing asset fails the job.
+  semantic:
+    name: Semantic model (pinned assets)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Node 20
+        uses: actions/setup-node@v7
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Download and verify the pinned semantic assets
+        run: npm run semantic:setup
+
+      - name: Run model-dependent tests (must not skip)
+        run: npm run semantic:test
+        env:
+          GHCP_MEM_REQUIRE_SEMANTIC: '1'
 
   # NOTE (v1.24.0): this workflow previously had a tag-triggered "Attach vsix
   # to GitHub release" job here. It RACED release.yml's asset upload: two

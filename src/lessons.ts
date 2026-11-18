@@ -74,6 +74,38 @@ export interface DeriveResult {
   created: number;
   /** How many existing lessons were reinforced (support bumped). */
   reinforced: number;
+  /** True when evidence was removed (deleted sessions) or lessons were dropped. */
+  evidenceChanged: boolean;
+}
+
+/**
+ * Keep each lesson's evidence pointing only at sessions that still exist.
+ * Pinned lessons are human-authored, so they survive with whatever evidence
+ * remains; a derived lesson left with no supporting session is dropped.
+ */
+export function reconcileLessonSources(
+  lessons: readonly Lesson[],
+  sessions: readonly { id: string }[],
+): { lessons: Lesson[]; changed: boolean } {
+  const ids = new Set(sessions.map((session) => session.id));
+  let changed = false;
+  const kept: Lesson[] = [];
+  for (const lesson of lessons) {
+    const original = lesson.sources ?? [];
+    const sources = original.filter((id) => ids.has(id));
+    if (sources.length === original.length) {
+      kept.push(lesson);
+      continue;
+    }
+    changed = true;
+    if (!lesson.pinned && sources.length === 0) continue;
+    kept.push({
+      ...lesson,
+      sources,
+      supportCount: lesson.pinned ? lesson.supportCount : sources.length,
+    });
+  }
+  return { lessons: kept, changed };
 }
 
 /** Cues that mark a statement as a how-to (procedural) rather than a fact. */
@@ -240,8 +272,9 @@ export function deriveLessons(
   const pinned = ranked.filter((l) => l.pinned);
   const derived = ranked.filter((l) => !l.pinned).slice(0, Math.max(0, maxLessons - pinned.length));
   const lessons = rankLessons([...pinned, ...derived]);
+  const reconciled = reconcileLessonSources(lessons, sessions);
 
-  return { lessons, created, reinforced };
+  return { lessons: reconciled.lessons, created, reinforced, evidenceChanged: reconciled.changed };
 }
 
 /** Rank lessons by a blend of confidence, support breadth, and recency. */

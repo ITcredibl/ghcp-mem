@@ -1,7 +1,8 @@
 import * as vscode from 'vscode';
 
 import { ContextStore } from './contextStore';
-import { getConfig } from './types';
+import { getConfig, CompressedSession, PluginConfig } from './types';
+import { TaskDescriptor } from './startupRelevance';
 import { fitContextBlocks } from './contextBudget';
 
 import { GROUP_ORDER, GROUP_HEADINGS, getFollowups, commandsInGroup } from './commandRegistry';
@@ -617,8 +618,8 @@ export class ContextProvider implements vscode.Disposable, CommandContext {
     );
   }
 
-  buildStartupContext(): string {
-    return this.assembleStartupContext().lines.join('\n');
+  buildStartupContext(task?: TaskDescriptor): string {
+    return this.assembleStartupContext(task).lines.join('\n');
   }
 
   /**
@@ -638,13 +639,28 @@ export class ContextProvider implements vscode.Disposable, CommandContext {
    * regression test lock the invariant that adding/removing sessions never
    * perturbs a single byte of the stable prefix.
    */
-  buildStartupContextParts(): { stablePrefix: string; volatileSuffix: string } {
-    const { lines, boundaryIndex } = this.assembleStartupContext();
+  buildStartupContextParts(task?: TaskDescriptor): {
+    stablePrefix: string;
+    volatileSuffix: string;
+  } {
+    const { lines, boundaryIndex } = this.assembleStartupContext(task);
     if (lines.length === 0) return { stablePrefix: '', volatileSuffix: '' };
     return {
       stablePrefix: lines.slice(0, boundaryIndex).join('\n'),
       volatileSuffix: lines.slice(boundaryIndex).join('\n'),
     };
+  }
+
+  /**
+   * Episodic cards for the startup block, per `startupEpisodicMode`. Relevant mode
+   * needs a task to match against, so without one it injects no episodes.
+   */
+  private startupEpisodes(config: PluginConfig, task?: TaskDescriptor): CompressedSession[] {
+    if (config.startupEpisodicMode === 'off') return [];
+    if (config.startupEpisodicMode === 'recent') {
+      return this.store.getStartupCandidates(config.startupContextSessionCount);
+    }
+    return task ? this.store.getStartupCandidates(config.startupContextSessionCount, task) : [];
   }
 
   /**
@@ -654,11 +670,16 @@ export class ContextProvider implements vscode.Disposable, CommandContext {
    * array — so the emitted bytes are unchanged — while `buildStartupContextParts`
    * uses `boundaryIndex` to expose the two regions separately.
    */
-  private assembleStartupContext(): { lines: string[]; boundaryIndex: number } {
+  private assembleStartupContext(task?: TaskDescriptor): {
+    lines: string[];
+    boundaryIndex: number;
+  } {
     const config = getConfig();
-    const recent = this.store.getStartupCandidates(config.startupContextSessionCount);
+    // An invalid committed policy fails closed: nothing is injected until it is fixed.
+    if (this.store.orgPolicyState === 'invalid') return { lines: [], boundaryIndex: 0 };
+    const recent = this.startupEpisodes(config, task);
     const rulesBlock = this.buildProjectRulesBlock();
-    const lessonsBlock = renderLessonsForInjection(rankLessons(this.store.getLessons()));
+    const lessonsBlock = renderLessonsForInjection(rankLessons(this.store.delegatedView().lessons));
     // Nothing to inject? Signal the caller to remove any stale generated file.
     if (recent.length === 0 && !rulesBlock && !lessonsBlock) {
       return { lines: [], boundaryIndex: 0 };
@@ -677,25 +698,25 @@ export class ContextProvider implements vscode.Disposable, CommandContext {
     // when there is actually memory to route to (sessions or lessons).
     if (recent.length > 0 || lessonsBlock) {
       lines.push(
-        '### How to gather context cheaply',
-        'Before reading source files, check whether the question is about',
-        'project HISTORY (what was decided / fixed / why) vs CODE (need to',
-        'modify or read current state). Prefer GHCP-MEM tools for history:',
+        '### How to find project context',
+        'Decide first whether the question is about project HISTORY (what was',
+        'decided, fixed, tried, or why) or CURRENT CODE (what you need to MODIFY or',
+        'read now: how something works, where it is defined). Use memory for history;',
+        'read the source for current code.',
         '',
-        '- "why did we / what was decided / how does X work" →',
-        '  `@mem /entity <path>`, `@mem /snippet <q>`, or MCP `ghcpMem_entity` / `ghcpMem_snippets` (~200–500 tokens vs typically 2000–10000 for a file).',
-        '- "find where X is used / show me past errors / who touched Y" →',
-        '  `@mem /search <q>` or MCP `ghcpMem_search` (~250 tokens).',
-        '- "what is the supersession chain / lineage for X" →',
-        '  `@mem /lineage <id>` or MCP `ghcpMem_lineage` (~350 tokens).',
-        '- "explain why this session ranked above that one" →',
-        '  `@mem /why <q> :: <id>` or MCP `ghcpMem_explain`.',
-        '- Unsure which is cheaper? Call `@mem /route <question>` or MCP',
-        '  `ghcpMem_route` first — it returns a token-cost estimate per option.',
+        '- History: `ghcpMem_search` (MCP), `ghcpMem_lineage` for a decision chain,',
+        '  `ghcpMem_entity` for a path, `ghcpMem_explain` for ranking. In VS Code',
+        '  Copilot Chat the same lookups are `@mem /search`, `@mem /lineage`,',
+        '  `@mem /entity`, and `@mem /why <q> :: <id>`.',
+        '- Current code: read the source. A memory can point to files, but it cannot',
+        '  confirm what the code does today.',
+        '- Unsure which path is cheaper? `@mem /route <question>` (or MCP `ghcpMem_route`)',
+        '  reports an estimated token cost per option.',
+        '- Use only the tools your client exposes. The `ghcpMem_*` tools need the',
+        '  GHCP-MEM MCP server connected; `@mem` commands exist only in VS Code Copilot Chat.',
         '',
-        'Only open / attach files when you need to MODIFY or read current',
-        'source. For "what / why / when / who" questions about project',
-        'history, the memory tools are typically 5–20× cheaper.',
+        'Memory entries below are historical snapshots. Verify cited files against the',
+        'current source before relying on them.',
         '',
       );
     }

@@ -1,5 +1,4 @@
 import * as vscode from 'vscode';
-import { createHash } from 'crypto';
 import {
   SessionEvent,
   FileEditData,
@@ -13,6 +12,7 @@ import {
   isPathExcluded,
 } from './types';
 import { redact } from './redactor';
+import { semanticTextSignature } from './textSignature';
 import { classifyFile, classifyCommand, AzureSubsystem } from './azureDetect';
 
 /**
@@ -567,15 +567,6 @@ export class SessionCapture implements vscode.Disposable {
     for (const d of this.disposables) d.dispose();
     this.disposables = [];
   }
-}
-
-export function semanticTextSignature(text: string): string {
-  const normalized = text
-    .split(/\r?\n/)
-    .map((line) => line.trimEnd())
-    .filter((line) => line.length > 0)
-    .join('\n');
-  return createHash('sha256').update(normalized).digest('hex');
 }
 
 /**

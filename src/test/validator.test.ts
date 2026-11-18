@@ -4,6 +4,10 @@ import * as assert from 'node:assert/strict';
 import { validateSession, validateSessions, _clearValidationCache } from '../validator';
 import { CompressedSession } from '../types';
 import * as vscode from 'vscode';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 function makeSession(overrides: Partial<CompressedSession> = {}): CompressedSession {
   return {
@@ -24,6 +28,55 @@ function makeSession(overrides: Partial<CompressedSession> = {}): CompressedSess
     ...overrides,
   };
 }
+
+test('validator: a key file renamed after capture is verified at its new path, a deleted one stays missing', async () => {
+  _clearValidationCache();
+  const dir = mkdtempSync(join(tmpdir(), 'ghcp-validator-rename-'));
+  const fsMock = vscode.workspace.fs as any;
+  const original = { stat: fsMock.stat, readFile: fsMock.readFile };
+  fsMock.stat = async (uri: { fsPath: string }) => statSync(uri.fsPath);
+  fsMock.readFile = async (uri: { fsPath: string }) => readFileSync(uri.fsPath);
+  const git = (...args: string[]) =>
+    execFileSync(
+      'git',
+      [
+        '-c',
+        'user.name=test',
+        '-c',
+        'user.email=test@example.com',
+        '-c',
+        'commit.gpgsign=false',
+        ...args,
+      ],
+      { cwd: dir, stdio: 'ignore' },
+    );
+  try {
+    git('init', '-q');
+    mkdirSync(join(dir, 'src'));
+    const content = 'export const answer = 42;\n';
+    writeFileSync(join(dir, 'src', 'old.ts'), content);
+    git('add', '-A');
+    git('commit', '-q', '-m', 'init');
+    const capturedAt = Date.now() - 60_000;
+    git('mv', 'src/old.ts', 'src/new.ts');
+    git('commit', '-q', '-m', 'rename');
+    const r = await validateSession(
+      makeSession({
+        id: 'renamed',
+        endTime: capturedAt,
+        keyFiles: ['src/old.ts', 'src/gone.ts'],
+        keyFileHashes: { 'src/old.ts': semanticTextSignature(content) },
+      }),
+      vscode.Uri.file(dir),
+    );
+    assert.deepEqual(r.verification, { 'src/old.ts': 'verified', 'src/gone.ts': 'missing' });
+    assert.deepEqual(r.missing, ['src/gone.ts']);
+  } finally {
+    fsMock.stat = original.stat;
+    fsMock.readFile = original.readFile;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test('validator: empty keyFiles yields freshness 1 with emptyKeyFiles=true', async () => {
   _clearValidationCache();
@@ -139,7 +192,7 @@ test('validator: multi-root resolves root from session.workspaceId', async () =>
 
 // ── Phase 1: SHA-based grounding ──────────────────────────────────────────────
 
-import { semanticTextSignature } from '../sessionCapture';
+import { semanticTextSignature } from '../textSignature';
 
 test('validator: hash matches → verified, groundedFreshness 1.0', async () => {
   _clearValidationCache();

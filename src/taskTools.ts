@@ -1,10 +1,13 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { TaskJournal } from './taskJournal';
-import { observeExecutionScope, resumeTask, compileTaskContext } from './taskContext';
+import {
+  observeExecutionScope,
+  resumeTask,
+  compileTaskContext,
+  type TaskMemory,
+} from './taskContext';
 import { taskObject, type AgentTask, type TaskPrincipal, type ExecutionScope } from './taskRuntime';
-import type { CompressedSession } from './types';
-
 interface Field {
   type: 'string' | 'integer' | 'object' | 'array';
   description: string;
@@ -180,7 +183,7 @@ export async function handleTaskTool(
       task: AgentTask,
       principal: TaskPrincipal,
       scope: ExecutionScope,
-    ) => Promise<CompressedSession[]>;
+    ) => Promise<TaskMemory[]>;
   } = {},
 ): Promise<unknown> {
   const args = argumentsFor(name, value);

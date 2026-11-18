@@ -68,7 +68,7 @@ npm run watch          # incremental build in watch mode
 ## 3. Running tests
 
 ```bash
-npm test                  # full test suite (777 tests)
+npm test                  # full test suite (878 tests)
 npm run test:tasks        # focused task continuity and recovery checks
 npm run lint              # ESLint
 npx tsc --noEmit          # type-check without emitting
@@ -80,7 +80,7 @@ To run a single test file:
 npx mocha --require ts-node/register src/test/contextStore.test.ts
 ```
 
-The test suite uses **Node's built-in test runner** (no Jest/Vitest). Tests do **not** require a running VS Code instance — they mock the VS Code API via `src/test/__mocks__/vscode.ts`.
+The test suite uses **Node's built-in test runner** (no Jest/Vitest). Tests do **not** require a running VS Code instance — they mock the VS Code API via `src/test/__mocks__/vscode.ts`. `npm test` points `HOME` and `USERPROFILE` at a temporary directory for the whole run, so no test reads or writes your real `~/.ghcp-mem` store. Stores only mirror to disk when they are given a mirror path, which only the extension does.
 
 ---
 
@@ -89,16 +89,24 @@ The test suite uses **Node's built-in test runner** (no Jest/Vitest). Tests do *
 Every PR runs the following pipeline on `ubuntu-latest`, `windows-latest`, and Node 20:
 
 ```
+npm run format:check           # Prettier
+npm run check:release          # version and doc consistency (strict on tags)
 npm run lint
+npm run typecheck
 npm test
-node scripts/eval-check.js     # recall@5 + MRR must not drop > 5%
-node scripts/bench-search.js   # search must stay < 50ms warm p99 at 1k sessions
-node scripts/smoke.js          # extension activates without errors
+npm run eval:check             # synthetic corpus: recall@5 + MRR must not drop > 5%
+npm run eval:gold              # curated gold corpus
+npm run eval:paraphrase        # held-out paraphrase corpus
+npm run eval:dev               # 200-query development set
+npm run eval:frozen            # frozen validation set
+npm run bench                  # search must stay < 50ms warm p99 at 1k sessions
 npm run bundle:prod            # esbuild production bundle
-vsce package                   # .vsix must build without warnings
+npx @vscode/vsce package       # .vsix must build without warnings
 ```
 
 PRs that break any gate will not be merged.
+
+The `semantic` job runs separately. It downloads the pinned, checksum-verified semantic model (`npm run semantic:setup`) and runs the model-dependent tests (`npm run semantic:test`) with `GHCP_MEM_REQUIRE_SEMANTIC=1`, so those tests must run rather than skip.
 
 Eval gates run five corpora: synthetic (`eval:check`), curated gold
 (`eval:gold`), held-out paraphrase (`eval:paraphrase`), the 200-query
@@ -114,7 +122,7 @@ and byte-for-byte runtime-bundle parity against the tagged source.
 ### Run every gate locally before pushing
 
 ```
-npm run verify        # format:check + lint + typecheck + test + check:release + all four eval gates + bench + bundle:prod
+npm run verify        # format:check + lint + typecheck + test + check:release + all five eval gates + bench + bundle:prod
 ```
 
 `npm run verify` runs the full gate set in one shot, so you reproduce CI before

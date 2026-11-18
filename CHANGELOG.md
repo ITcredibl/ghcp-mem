@@ -6,6 +6,55 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [Unreleased]
+
+Shared-store correctness, relevance-driven startup memory, and enterprise model egress. One default changes on purpose; it is listed under Changed.
+
+### Changed
+- **Startup memory is relevance-driven by default.** `ghcpMem.startupEpisodicMode` defaults to `relevant`: a prior session is injected only when it shares a term with the current branch, open files or workspace. Set it to `recent` for the previous behavior. Project rules and consolidated lessons are unchanged.
+- **An invalid committed policy fails closed in the extension.** `.github/memory/policy.json` that does not parse now suspends writes and startup injection, as it already did for MCP reads and writes. Previously the extension ignored it and kept writing.
+- **The shared store file is two-way.** The VS Code extension, the MCP server and the CI seeder read, merge and write `~/.ghcp-mem/sessions.json` under one lock. Memories added by MCP or the seeder appear in VS Code on the next sync, and the reverse. Deletions are tombstones that every writer honours.
+- **Enterprise mode blocks OpenTelemetry export.** `ghcpMem.allowTelemetryExport` approves it, the same approval pattern as `ghcpMem.allowModelEgress`.
+- **The extension's freshness check follows renames.** A key file that is gone is checked at the path git recorded for it when the workspace is the repository root, so the ranking matches the MCP verdicts instead of counting the memory as missing.
+
+### Fixed
+- Tests wrote into the developer's real `~/.ghcp-mem` store. The disk mirror is now opt-in (a store mirrors only when it is given a path), and the test runner points `HOME` and `USERPROFILE` at a temporary directory.
+- On Windows, a writer that lost the store-lock race could fail with `EPERM` instead of waiting. The lock now treats `EEXIST`, `EPERM` and `EBUSY` as contention.
+- A deleted memory could return through a stale mirror, a CI seed, a team import, or a replace or restore. Deletions are tombstones now, and each of those paths honours them.
+- The external MCP client snippets are generated from one builder, so a server path with spaces or backslashes is a single argument.
+- **Agent-facing surfaces respect agent scope and the read policy.** The shared store brings MCP-written memories into VS Code, so the language-model tools (`ghcpMem_search`, `ghcpMem_lessons`) and the startup block written into workspace files now read as an anonymous delegated reader. They skip agent-private memories, lessons built on them, and memories the organization read policy hides from anonymous readers. Human review surfaces (sidebar, `@mem`, inject-into-chat) are unchanged and still show agent-private memories to the local user.
+- The search budget is checked against the complete serialized response for match, weak-match and no-match results at 128, 256, 1200 and the maximum, in both detail modes. A match that cannot fit its budget returns `cannot_fit: true` with a `budget_notice`, instead of an empty match.
+- The shared store lock could be broken while its holder was still working, if the holder kept it longer than 30 seconds, and a writer's release could remove another writer's lock. Locks now carry an owner token and a heartbeat, and both checks compare the owner first.
+- Interrupted commits left temp files behind, and a commit was not flushed before its rename. Commits are flushed, failed temp files are removed, and abandoned ones are swept under the lock. The MCP server, the CI seeder and the extension now share that one writer.
+- The local semantic provider could not load on Windows: the ONNX runtime's WASM glue was passed as a bare path, which Node's module loader rejects. It is passed as a file URL now. The pinned model passes the four model-gated tests locally on Windows ARM64; the Ubuntu leg has not run this change yet.
+
+- `ghcpMem_get` batches and single gets with `maxTokens` report `cannot_fit: true` with a `budget_notice` when no result fits, as search does.
+- Task-context packets (`ghcpMem_compile_context`) carry each remembered memory's source verdict.
+
+### Added
+- Store format 3 journal codec (`src/storeJournal.ts`): header, checksummed records, torn-tail detection and corruption refusal. Design approved by the owner on 2026-11-17. No writer uses it yet, and no user data is migrated.
+- `ghcpMem.startupEpisodicMode` (`relevant`, `recent`, `off`).
+- `ghcpMem.allowModelEgress`: enterprise approval for model compression, `vscode.lm` embeddings and token counting. Enterprise mode keeps them local otherwise.
+- `GHCP-MEM: Diagnose Why Memory Is Missing`. It reports capture, persistence, retrieval, scope, policy and egress as separate checks.
+- `GHCP_MEM_REQUIRE_SEMANTIC=1` turns missing semantic assets into failures instead of skips. A `semantic` CI job downloads the pinned model and runs those tests.
+- Lifecycle changes carry a timestamp (`lifecycleAt`), so concurrent lifecycle decisions resolve to the later one.
+- Source verdicts on MCP search, get, recent, timeline and compile results. Each memory carries `source` with a verdict (`current`, `partial`, `changed`, `missing` or `unverified`), a `historical` flag, and per-file states: drifted, moved (with the new path), missing, or unhashed. A file with uncommitted changes is marked `dirty`. Renames are detected from committed and staged git history. Memories from another repository are not checked against this one. On `ghcpMem_compile`, the verdict sits on each session's plan entry.
+- The launch check in `GHCP-MEM: Diagnose Why Memory Is Missing` starts the MCP server the way clients do, runs `initialize` and `tools/list`, and reports the server version and tool count. Diagnostics also show the time of the last change written to the shared store, and whether OpenTelemetry export is blocked.
+- Tests for lock ownership and heartbeat, interrupted commits, backup restore, replace-import, clear-workspace and retention tombstones, the lexical-fallback budget matrix, the budgets for `ghcpMem_get` batches and task-context packets, source verdicts from real git repositories, forks as separate scopes, and a launch from a path with spaces.
+
+### Known limits
+- Tombstones are capped at 5,000 per store. A copy older than the 5,000 most recent deletions can restore a session that was deleted before them.
+- The paraphrase gate's floors stay at 0.000 by design. Live agent outcome measurements were not run in this change.
+- In `relevant` startup mode, a branch with no open files and no matching terms (for example `main`) gets no episodic memory until the task matches a stored session. Set `ghcpMem.startupEpisodicMode` to `recent` to restore recency-based injection.
+- The lexical-fallback budget test pins the semantic state in process. The real load-failure path is not reproduced.
+- Source verdicts cover committed and staged renames. An unstaged rename shows as missing.
+- Source verdicts reuse git answers for a short window: rename history for 60 seconds, working-tree status for 5 seconds. An edit made inside the window can read as its earlier state, and the first check after a window expires pays the git cost again on this repository (about 80 to 150 ms per call). The search latency benchmark runs in-process and does not include these calls.
+- The extension's rename check applies only when the workspace is the git repository root. In a subfolder of a larger repository, a renamed key file is still counted as missing.
+- Claude Code and Codex are not installed here, and the Copilot CLI was not exercised as a host. The launch check covers the protocol those clients use.
+- The storage format is unchanged. There is no transactional database and no migration; see `docs/STORAGE_DECISION.md`.
+- No live agent runs were executed. The protocol is in `docs/EVALUATION_PROTOCOL.md`, and no coding-outcome claim is made.
+- The Ubuntu CI leg, including the semantic job on Linux, is not verified for this change.
+
 ## [1.24.0] — 2026-11-03
 
 Semantic provider packs: the retrieval-quality release. One day after v1.23.0 shipped the semantic infrastructure with its gaps published, this release closes most of the distance to the specification's quality targets by swapping the model, not the architecture — evidence that the provider interface was the right cut.

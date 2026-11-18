@@ -9,8 +9,10 @@ import {
   importClearChunks,
   originTrust,
   ensureTrustMigrated,
+  shareableLessons,
   shareableSessions,
 } from '../teamSync';
+import { Lesson } from '../lessons';
 import { CompressedSession } from '../types';
 
 function mkSession(o: Partial<CompressedSession> = {}): CompressedSession {
@@ -33,6 +35,34 @@ function mkSession(o: Partial<CompressedSession> = {}): CompressedSession {
     ...o,
   };
 }
+
+test('teamSync: only lessons backed entirely by shareable sessions may be exported', () => {
+  const sessions = [
+    mkSession({ id: 'repo-session' }),
+    mkSession({ id: 'private-session', scopeLevel: 'agent', author: 'agent:other' }),
+  ];
+  const lesson = (id: string, sources: string[]): Lesson => ({
+    id,
+    kind: 'semantic',
+    text: id,
+    tags: [],
+    sources,
+    supportCount: sources.length,
+    confidence: 0.9,
+    createdAt: 1,
+    updatedAt: 1,
+  });
+  const shared = shareableLessons(
+    [
+      lesson('public', ['repo-session']),
+      lesson('mixed', ['repo-session', 'private-session']),
+      lesson('orphan', ['deleted-session']),
+      lesson('pinned', []),
+    ],
+    sessions,
+  ).map((l) => l.id);
+  assert.deepEqual(shared, ['public']);
+});
 
 test('teamSync: personal scopes and retracted sessions never leave the machine', () => {
   const kept = shareableSessions([

@@ -1,6 +1,14 @@
 import * as vscode from 'vscode';
 import { CompressedSession } from './types';
-import { semanticTextSignature } from './sessionCapture';
+import { semanticTextSignature } from './textSignature';
+import {
+  findRepoRoot,
+  renameRecords,
+  resolveRenames,
+  clearGitCaches,
+  type RenameRecord,
+} from './sourceStatus';
+import { resolve } from 'path';
 
 /**
  * Lightweight codebase validation for stored memories.
@@ -24,7 +32,7 @@ import { semanticTextSignature } from './sessionCapture';
  * Verification classes per key file:
  *   verified — file exists AND stored hash matches current hash
  *   drifted  — file exists but stored hash differs from current
- *   missing  — file is gone or unreadable
+ *   missing  — file is gone (a rename git recorded since capture is followed first) or unreadable
  *   neutral  — file exists, no stored hash to compare against (legacy)
  *
  * Cheap by design: relies on `vscode.workspace.fs.stat` so a single check
@@ -78,10 +86,60 @@ export interface ValidationResult {
 
 const TTL_MS = 60_000;
 const cache = new Map<string, ValidationResult>();
+const renameCache = new Map<string, { checkedAt: number; records: Promise<RenameRecord[]> }>();
+const RENAME_CACHE_LIMIT = 64;
 
 /** For tests: clear the validation cache. */
 export function _clearValidationCache(): void {
   cache.clear();
+  renameCache.clear();
+  clearGitCaches();
+}
+
+/**
+ * Rename history of the workspace's repository, shared by every session checked within
+ * TTL_MS and by concurrent checks (the in-flight promise is cached). Git reports
+ * repository-relative paths, so history applies only when the workspace is the repository
+ * root; in a subfolder of a larger repository it is empty. Never rejects.
+ */
+function renameHistory(root: vscode.Uri): Promise<RenameRecord[]> {
+  const key = root.fsPath;
+  const cached = renameCache.get(key);
+  if (cached && Date.now() - cached.checkedAt < TTL_MS) return cached.records;
+  if (renameCache.size >= RENAME_CACHE_LIMIT) renameCache.clear();
+  const records = findRepoRoot(key)
+    .then((gitRoot) =>
+      gitRoot !== undefined && resolve(gitRoot) === resolve(key) ? renameRecords(gitRoot) : [],
+    )
+    .catch((): RenameRecord[] => []);
+  renameCache.set(key, { checkedAt: Date.now(), records });
+  return records;
+}
+
+async function pathExists(uri: vscode.Uri): Promise<boolean> {
+  try {
+    await vscode.workspace.fs.stat(uri);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Where a key file is now: its recorded path, or the path git recorded when it was renamed
+ * after the memory was captured. Undefined when neither exists.
+ */
+async function currentLocation(
+  root: vscode.Uri,
+  cleaned: string,
+  since: number,
+): Promise<vscode.Uri | undefined> {
+  const own = vscode.Uri.joinPath(root, cleaned);
+  if (await pathExists(own)) return own;
+  const movedTo = resolveRenames(await renameHistory(root), since).get(cleaned);
+  if (movedTo === undefined) return undefined;
+  const moved = vscode.Uri.joinPath(root, movedTo);
+  return (await pathExists(moved)) ? moved : undefined;
 }
 
 /**
@@ -148,9 +206,9 @@ export async function validateSession(
       skipped++;
       continue;
     }
-    const target = vscode.Uri.joinPath(root, cleaned);
     try {
-      await vscode.workspace.fs.stat(target);
+      const target = await currentLocation(root, cleaned, session.endTime);
+      if (!target) throw new Error('not found');
       present.push(rel);
       const expected = hashes[rel];
       if (expected) {

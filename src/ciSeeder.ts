@@ -23,10 +23,9 @@
  */
 
 import { promises as fs } from 'fs';
-import { homedir } from 'os';
-import { join } from 'path';
 import { randomUUID } from 'crypto';
 import { redact } from './redactor';
+import { sharedStorePath, withFileLock, writeStoreFileAtomic } from './storeFile';
 import {
   isEncryptedEnvelope,
   deserializeDb,
@@ -80,143 +79,142 @@ async function main(): Promise<void> {
       process.exit(1);
     }
 
-    // Load existing store
-    const storePath =
-      process.env.GHCP_MEM_STORE_PATH ?? join(homedir(), '.ghcp-mem', 'sessions.json');
+    const storePath = process.env.GHCP_MEM_STORE_PATH ?? sharedStorePath();
     const storeDir = dirname(storePath);
-
-    let db: ContextDatabase;
-    // v1.16.0: the store may be an encrypted envelope (ghcpMem.storageEncryption).
-    // Never clobber it with plaintext: with GHCP_MEM_KEY we decrypt-merge-reencrypt;
-    // without it we abort loudly so a CI misconfiguration can't destroy data.
-    let encKey: Buffer | undefined;
-    let encMode: 'os-keychain' | 'passphrase' | undefined;
-    let encSalt: Buffer | undefined;
-    try {
-      const content = await fs.readFile(storePath, 'utf-8');
-      if (isEncryptedEnvelope(content)) {
-        const hex = process.env.GHCP_MEM_KEY?.trim();
-        encKey = hex && /^[0-9a-f]{64}$/i.test(hex) ? Buffer.from(hex, 'hex') : undefined;
-        const parsed = encKey ? deserializeDb<ContextDatabase>(content, encKey) : null;
-        if (!parsed) {
-          console.error(
-            '[GHCP-MEM-CI] sessions.json is encrypted but GHCP_MEM_KEY is missing or wrong. Refusing to overwrite. Aborting.',
-          );
-          process.exit(1);
+    // The whole read-merge-write runs under the store lock, so a concurrent MCP or
+    // VS Code write is merged with this seed instead of being overwritten by it.
+    await withFileLock(storePath, async () => {
+      let db: ContextDatabase;
+      // v1.16.0: the store may be an encrypted envelope (ghcpMem.storageEncryption).
+      // Never clobber it with plaintext: with GHCP_MEM_KEY we decrypt-merge-reencrypt;
+      // without it we abort loudly so a CI misconfiguration can't destroy data.
+      let encKey: Buffer | undefined;
+      let encMode: 'os-keychain' | 'passphrase' | undefined;
+      let encSalt: Buffer | undefined;
+      try {
+        const content = await fs.readFile(storePath, 'utf-8');
+        if (isEncryptedEnvelope(content)) {
+          const hex = process.env.GHCP_MEM_KEY?.trim();
+          encKey = hex && /^[0-9a-f]{64}$/i.test(hex) ? Buffer.from(hex, 'hex') : undefined;
+          const parsed = encKey ? deserializeDb<ContextDatabase>(content, encKey) : null;
+          if (!parsed) {
+            // Thrown, not exited: the store lock must be released before the process ends.
+            throw new Error(
+              'sessions.json is encrypted but GHCP_MEM_KEY is missing or wrong. Refusing to overwrite.',
+            );
+          }
+          const header = parseEnvelopeHeader(content);
+          encMode = header?.mode;
+          encSalt = header?.salt ? Buffer.from(header.salt, 'hex') : undefined;
+          db = parsed;
+        } else {
+          db = JSON.parse(content);
         }
-        const header = parseEnvelopeHeader(content);
-        encMode = header?.mode;
-        encSalt = header?.salt ? Buffer.from(header.salt, 'hex') : undefined;
-        db = parsed;
-      } else {
-        db = JSON.parse(content);
-      }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
-        throw new Error('Existing store is unreadable; refusing to overwrite');
-      db = { version: 1, sessions: [], lastUpdated: Date.now(), observations: [] };
-    }
-
-    if (!Array.isArray(db.sessions))
-      throw new Error('Existing store has an invalid sessions array');
-    if (!db.observations) db.observations = [];
-    if (!db.version) db.version = 1;
-    if (!db.lastUpdated) db.lastUpdated = Date.now();
-
-    // Process and merge sessions
-    const seedLabel = payload.seedLabel ?? 'ci-seed';
-    let mergedCount = 0;
-
-    for (const sess of payload.sessions) {
-      if (sess.checkpoint) {
-        const checked = verifyCheckpoint(sess.checkpoint, {
-          repoScope: sess.repoScope ?? sess.checkpoint.repoScope,
-          commit: sess.checkpoint.commit,
-        });
-        if (!checked.valid) throw new Error(`Invalid checkpoint: ${checked.reason}`);
-        if (
-          process.env.GHCP_MEM_REPO_SCOPE &&
-          sess.checkpoint.repoScope !== process.env.GHCP_MEM_REPO_SCOPE
-        )
-          throw new Error('Checkpoint repository does not match configured scope');
-      }
-      // Validate and sanitize
-      if (!sess.id) sess.id = randomUUID();
-      if (!sess.workspaceId) sess.workspaceId = 'ci-' + randomUUID().slice(0, 8);
-      if (!sess.workspaceName) sess.workspaceName = 'CI/CD Pipeline';
-      if (!sess.startTime) sess.startTime = Date.now();
-      if (!sess.endTime) sess.endTime = Date.now();
-      if (!sess.summary) sess.summary = seedLabel;
-      if (!sess.observationType) sess.observationType = 'deployment' as ObservationType;
-      if (!sess.keyFiles) sess.keyFiles = [];
-      if (!sess.keyTopics) sess.keyTopics = [];
-      if (!sess.decisions) sess.decisions = [];
-      if (!sess.problemsSolved) sess.problemsSolved = [];
-      if (!sess.userTags) sess.userTags = [];
-      if (!sess.redactionCount) sess.redactionCount = 0;
-
-      // Redact summary and topics
-      const redactOpts = { redactSecrets: true, honorPrivateTags: true };
-      const sanitizedSummary = redact(sess.summary ?? '', redactOpts);
-      sess.summary = sanitizedSummary.text;
-      sess.redactionCount = (sess.redactionCount ?? 0) + sanitizedSummary.redactionCount;
-
-      sess.keyTopics = sess.keyTopics!.map((t) => redact(t, redactOpts).text);
-      sess.keyFiles = sess.keyFiles!.map((f) => redact(f, redactOpts).text);
-      sess.decisions = sess.decisions!.map((d) => redact(d, redactOpts).text);
-      sess.problemsSolved = sess.problemsSolved!.map((p) => redact(p, redactOpts).text);
-
-      // Tag with seed label for easy filtering
-      if (!sess.userTags!.includes(seedLabel)) {
-        sess.userTags!.push(seedLabel);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+          throw new Error('Existing store is unreadable; refusing to overwrite');
+        db = { version: 1, sessions: [], lastUpdated: Date.now(), observations: [] };
       }
 
-      // Deduplicate by content hash
-      const hash = sess.contentHash ?? generateContentHash(sess as CompressedSession);
-      const isDuplicate = db.sessions.some((s) => s.contentHash === hash || s.id === sess.id);
+      if (!Array.isArray(db.sessions))
+        throw new Error('Existing store has an invalid sessions array');
+      if (!db.observations) db.observations = [];
+      if (!db.version) db.version = 1;
+      if (!db.lastUpdated) db.lastUpdated = Date.now();
+      const tombstoned = new Set((db.tombstones ?? []).map((t) => t.id));
 
-      if (!isDuplicate) {
-        db.sessions.push(sess as CompressedSession);
-        mergedCount++;
+      // Process and merge sessions
+      const seedLabel = payload.seedLabel ?? 'ci-seed';
+      let mergedCount = 0;
+
+      for (const sess of payload.sessions) {
+        if (sess.checkpoint) {
+          const checked = verifyCheckpoint(sess.checkpoint, {
+            repoScope: sess.repoScope ?? sess.checkpoint.repoScope,
+            commit: sess.checkpoint.commit,
+          });
+          if (!checked.valid) throw new Error(`Invalid checkpoint: ${checked.reason}`);
+          if (
+            process.env.GHCP_MEM_REPO_SCOPE &&
+            sess.checkpoint.repoScope !== process.env.GHCP_MEM_REPO_SCOPE
+          )
+            throw new Error('Checkpoint repository does not match configured scope');
+        }
+        // Validate and sanitize
+        if (!sess.id) sess.id = randomUUID();
+        // A memory deleted in any writer must not return through a seed.
+        if (tombstoned.has(sess.id)) continue;
+        if (!sess.workspaceId) sess.workspaceId = 'ci-' + randomUUID().slice(0, 8);
+        if (!sess.workspaceName) sess.workspaceName = 'CI/CD Pipeline';
+        if (!sess.startTime) sess.startTime = Date.now();
+        if (!sess.endTime) sess.endTime = Date.now();
+        if (!sess.summary) sess.summary = seedLabel;
+        if (!sess.observationType) sess.observationType = 'deployment' as ObservationType;
+        if (!sess.keyFiles) sess.keyFiles = [];
+        if (!sess.keyTopics) sess.keyTopics = [];
+        if (!sess.decisions) sess.decisions = [];
+        if (!sess.problemsSolved) sess.problemsSolved = [];
+        if (!sess.userTags) sess.userTags = [];
+        if (!sess.redactionCount) sess.redactionCount = 0;
+
+        // Redact summary and topics
+        const redactOpts = { redactSecrets: true, honorPrivateTags: true };
+        const sanitizedSummary = redact(sess.summary ?? '', redactOpts);
+        sess.summary = sanitizedSummary.text;
+        sess.redactionCount = (sess.redactionCount ?? 0) + sanitizedSummary.redactionCount;
+
+        sess.keyTopics = sess.keyTopics!.map((t) => redact(t, redactOpts).text);
+        sess.keyFiles = sess.keyFiles!.map((f) => redact(f, redactOpts).text);
+        sess.decisions = sess.decisions!.map((d) => redact(d, redactOpts).text);
+        sess.problemsSolved = sess.problemsSolved!.map((p) => redact(p, redactOpts).text);
+
+        // Tag with seed label for easy filtering
+        if (!sess.userTags!.includes(seedLabel)) {
+          sess.userTags!.push(seedLabel);
+        }
+
+        // Deduplicate by content hash
+        const hash = sess.contentHash ?? generateContentHash(sess as CompressedSession);
+        const isDuplicate = db.sessions.some((s) => s.contentHash === hash || s.id === sess.id);
+
+        if (!isDuplicate) {
+          db.sessions.push(sess as CompressedSession);
+          mergedCount++;
+        }
       }
-    }
 
-    // Merge observations (free-form text to be indexed)
-    if (payload.observations && Array.isArray(payload.observations)) {
-      for (const obs of payload.observations) {
-        const redacted = redact(obs, { redactSecrets: true, honorPrivateTags: true });
-        db.observations!.push({
-          id: randomUUID(),
-          text: redacted.text,
-          seedLabel,
-          capturedAt: new Date().toISOString(),
-          redactionCount: redacted.redactionCount,
-        });
+      // Merge observations (free-form text to be indexed)
+      if (payload.observations && Array.isArray(payload.observations)) {
+        for (const obs of payload.observations) {
+          const redacted = redact(obs, { redactSecrets: true, honorPrivateTags: true });
+          db.observations!.push({
+            id: randomUUID(),
+            text: redacted.text,
+            seedLabel,
+            capturedAt: new Date().toISOString(),
+            redactionCount: redacted.redactionCount,
+          });
+        }
       }
-    }
 
-    // Write back to disk
-    try {
-      await fs.mkdir(storeDir, { recursive: true });
-      await fs.chmod(storeDir, 0o700);
-    } catch {
-      // ignore
-    }
+      // Write back to disk
+      try {
+        await fs.mkdir(storeDir, { recursive: true });
+        await fs.chmod(storeDir, 0o700);
+      } catch {
+        // ignore
+      }
 
-    const tmpPath = `${storePath}.${process.pid}.tmp`;
-    await fs.writeFile(tmpPath, serializeDb(db, encKey, encMode, encSalt), {
-      encoding: 'utf-8',
-      mode: 0o600,
+      await writeStoreFileAtomic(storePath, serializeDb(db, encKey, encMode, encSalt));
+
+      try {
+        await fs.chmod(storePath, 0o600);
+      } catch {
+        // ignore
+      }
+
+      console.log(`[GHCP-MEM-CI] Seeded ${mergedCount} session(s) into ${storePath}`);
     });
-    await fs.rename(tmpPath, storePath);
-
-    try {
-      await fs.chmod(storePath, 0o600);
-    } catch {
-      // ignore
-    }
-
-    console.log(`[GHCP-MEM-CI] Seeded ${mergedCount} session(s) into ~/.ghcp-mem/sessions.json`);
     process.exit(0);
   } catch (err) {
     console.error(`[GHCP-MEM-CI] Fatal error: ${err}`);

@@ -1,6 +1,6 @@
 # GHCP-MEM Threat Model
 
-> Status: **v1.17.1**, September 2026 · maintained alongside [SECURITY.md](../SECURITY.md)
+> Status: **reviewed against v1.24.0 plus the unreleased authorization, scope, and sync hardening** (November 2026) · maintained alongside [SECURITY.md](../SECURITY.md)
 >
 > This document complements `SECURITY.md` (which is the reporting / disclosure / security-model summary) with a formal threat enumeration. The goal is to make every attack surface and every mitigation explicit, so enterprise reviewers can map our controls onto their own risk register without guessing.
 
@@ -79,9 +79,15 @@ Boundaries we cross:
 
 | Threat | Mitigation | Residual risk |
 |---|---|---|
-| **T9** Information disclosure — another local user reads the file | Directory is created with mode `0700`, file with mode `0600`. | **High** if attacker has root or shared-account access. Mitigation: full-disk encryption + per-user OS account; optional encrypted store gated behind `ghcpMem.encryptLocalStore` is on the 1.5.x roadmap. |
+| **T9** Information disclosure — another local user reads the file | Directory is created with mode `0700`, file with mode `0600`. | **High** if attacker has root or shared-account access. Mitigation: full-disk encryption + per-user OS account. Optional AES-256-GCM encryption is available through `ghcpMem.storageEncryption` (default `off`); enable it on shared or managed machines. |
 | **T10** Tampering — attacker overwrites the file to inject false memories | Re-read at startup validates JSON structure + session UUIDs; corrupt sessions are quarantined. Backup-on-read keeps 5 rolling snapshots in `globalStorage/backups/` (separate from the mirror). | Medium — backup directory has same perms; not signed. |
 | **T11** Disk exhaustion | `enforceSizeCap()` caps the on-disk store via `ghcpMem.maxStoreSizeMB` (default 25 MB) — evicts oldest sessions until under cap. Also `maxStoredSessions` count cap + `retentionDays` age cap. | Low |
+| **T22** Lost updates between the extension mirror and another writer (MCP server, CI seeder, another VS Code window) | Every writer reads, merges and writes `~/.ghcp-mem/sessions.json` under one lock file (`sessions.json.lock`), and deletions are tombstones (`tombstones` in the file) that every writer honours. Contents this process cannot read or merge are kept under `~/.ghcp-mem/backups/external-*.json` before they are replaced (last ten retained). | Low — a hand edit bypasses the lock; a readable one is merged on the next write, an unreadable one is preserved. See R4. |
+| **T23** A deletion returns from a stale copy after the tombstone cap drops it | Tombstones are capped at 5,000 per store, and the oldest go first. A copy that predates the oldest retained tombstone can restore that session when it is merged. | Low — requires a copy older than the 5,000 most recent deletions. |
+| **T24** Captured text reaches a language model in enterprise mode | Enterprise mode keeps model compression, the `vscode.lm` embedding API and token counting off unless `ghcpMem.allowModelEgress` is set. OpenTelemetry export is off in enterprise mode unless `ghcpMem.allowTelemetryExport` is set. The local lexical embedder never leaves the machine. | Low — the approval settings are the only way to re-enable egress. |
+| **T25** An invalid committed policy is ignored by the extension | An invalid `.github/memory/policy.json` suspends writes and startup injection in the extension, as it already did for MCP reads and writes. | Low |
+| **T26** An agent reads another agent's private memory, or one the read policy hides from it, through a delegated surface | The language-model tools and the startup block written into workspace files use the MCP read view with an anonymous reader. Agent-private memories, lessons built on them, and memories the policy hides from anonymous readers are excluded. An invalid policy returns an empty view. | Medium — tool calls carry no caller identity, so any agent in the workspace gets the same anonymous view. Anonymous readers see only scopes with no read rule or a read rule of `all`. |
+| **T27** A live writer loses the shared store lock, or a writer removes another's lock | The lock records an owner token and its holder refreshes it every 5 seconds. Release and abandoned-lock removal compare the owner first. Commits are flushed before rename, and abandoned temp files are removed under the lock. | Low — a holder that blocks the event loop for longer than 30 seconds can still lose its lock, and the identity check before removal leaves a window of microseconds. See `docs/STORAGE_DECISION.md`. |
 
 ### B4 — Extension host ↔ corporate policy URL
 
@@ -96,8 +102,10 @@ Boundaries we cross:
 | Threat | Mitigation | Residual risk |
 |---|---|---|
 | **T15** Untrusted MCP client (e.g. Cursor / Cline / a malicious AI agent) issues a `ghcpMem_store` call with attacker-crafted payload | Input is validated against the tool's JSON schema; strings are length-bounded; `keyFiles` paths are normalised and rejected if they contain `..` or are absolute to another workspace. Redaction runs on every input field. `ghcpMem.allowMcpWriteAccess=false` (enterprise mode) disables write tools entirely. | Low to medium — write surface is narrow but exists. |
-| **T16** `ghcpMem_search` returns memories from one workspace to a client running in a different workspace | MCP server filters by `workspaceId` / `workspaceName` when the client requests it. Without filter, all workspaces are searched (intended for cross-project recall). | Low — documented in README. |
+| **T16** `ghcpMem_search` returns memories from one workspace to a client running in a different workspace | MCP reads are limited to one repository scope: `GHCP_MEM_REPO_SCOPE`, or the repository derived from the launcher's git origin. Without a resolvable scope, reads return nothing and say why. Cross-repository recall requires `GHCP_MEM_ALLOW_CROSS_REPO=true` (or `ghcpMem.mcpCrossRepoRecall` for the registered server). | Low — residual risk is a launcher pinned to the wrong repository. |
 | **T17** Stdio process is spawned without user knowledge | The MCP server is only spawned when the user configures an MCP client to launch it. There is no auto-spawn. | Low |
+| **T20** Unauthorized modification through an MCP client (delete, lifecycle or outcome on another author's memory, or on a scope the organization policy reserves) | Targets are resolved only among memories the caller can read, and the organization write policy applies to the target's scope. Unauthorized and absent IDs produce the same response. Write tools stay opt-in. | Low — the organization policy is enforced only when the launcher sets `GHCP_MEM_POLICY_FILE`; without it, MCP writes keep the permissive pre-1.20 default. |
+| **T21** Derived lessons keep informing reads or exports after their evidence is gone | A lesson is withheld from reads while any supporting memory is missing, retracted or invisible to the caller. Deletion and janitor passes remove deleted evidence and drop unsupported derived lessons. Sealed exports and generated skills include only lessons whose sources are all shareable; clear chunks carry no lessons. | Low |
 
 ### B6 — Memory Pack imports
 
@@ -143,9 +151,10 @@ These are tracked publicly and addressed in upcoming releases:
 
 | Risk | Current state | Targeted in |
 |---|---|---|
-| **R1** Plaintext local store (T9) | Mode 0600 + OS perms only | `ghcpMem.encryptLocalStore` opt-in via `vscode.SecretStorage`-backed AES-256-GCM key — **1.5.x** |
+| **R1** Plaintext local store (T9) | Mode 0600 + OS perms by default; optional AES-256-GCM via `ghcpMem.storageEncryption` (default `off`) | Make encryption the default for new installs, with a documented migration — **open** |
 | **R2** Policy URL allow-list (T13) | Any HTTPS URL accepted | Optional domain allow-list + signature verification — **1.6.x** |
 | **R3** Pack import provenance (T18) | Re-redacted but not signed | Optional Sigstore signature verification on pack files — **1.6.x** |
+| **R4** Single mirror shared by the extension and other writers (T22, T23, T27) | Read, merge and write under one owner-checked lock with a heartbeat, with tombstones for deletions | Bound the tombstone history without losing deletions (for example compaction into a signed log), and treat hand edits through the lock tooling — **open** |
 
 ## 6. How to verify any of this
 

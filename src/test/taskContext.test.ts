@@ -4,7 +4,12 @@ import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { observeExecutionScope, resumeTask, compileTaskContext } from '../taskContext';
+import {
+  observeExecutionScope,
+  resumeTask,
+  compileTaskContext,
+  type TaskMemory,
+} from '../taskContext';
 import { startTask, transitionTask, type ExecutionScope, type TaskPrincipal } from '../taskRuntime';
 
 const principal: TaskPrincipal = {
@@ -60,6 +65,44 @@ test('context compiler budgets complete packets and reports omissions without dr
   assert.ok(compiled.selection.some((item) => item.reason === 'budget'));
   assert.match(compiled.packet.receipt.digest, /^[a-f0-9]{64}$/);
   assert.throws(() => compileTaskContext(task, principal, scope, 128), /mandatory/);
+});
+
+test('task context packets fit each supported budget or name the mandatory overrun', () => {
+  const task = startTask(input, principal, scope, 'task', 1000);
+  task.decisions = ['Use token validation', 'x'.repeat(3000)];
+  for (const maxTokens of [128, 256, 1200, 32000]) {
+    const label = `maxTokens ${maxTokens}`;
+    let packet: unknown;
+    try {
+      packet = compileTaskContext(task, principal, scope, maxTokens).packet;
+    } catch (error) {
+      assert.match((error as Error).message, /mandatory/, label);
+      continue;
+    }
+    assert.ok(
+      Math.ceil(Buffer.byteLength(JSON.stringify(packet, null, 2), 'utf8') / 4) <= maxTokens,
+      label,
+    );
+  }
+  assert.doesNotThrow(() => compileTaskContext(task, principal, scope, 32000));
+});
+
+test('task packets carry the source verdict of each remembered memory', () => {
+  const task = startTask(input, principal, scope, 'task', 1000);
+  const memory = {
+    id: 'rotation-memory',
+    repoScope: 'repo',
+    branchName: 'feature',
+    summary: 'Rotate signing keys before release',
+    source: {
+      verdict: 'changed',
+      historical: true,
+      files: [{ path: 'keys.ts', state: 'drifted' }],
+    },
+  } as unknown as TaskMemory;
+  const compiled = compileTaskContext(task, principal, scope, 1200, [memory]);
+  const item = compiled.packet.context.find((entry) => entry.reference === 'rotation-memory');
+  assert.equal(item?.source?.verdict, 'changed');
 });
 
 test('Git-observed scope changes with tracked content, untracked content, and worktrees', async (context) => {

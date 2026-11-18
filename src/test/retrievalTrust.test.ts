@@ -144,7 +144,7 @@ test('MCP search tool abstains with an explicit no_confident_match receipt', (t)
       }) + '\n',
     encoding: 'utf8',
     timeout: 15000,
-    env: { ...process.env, GHCP_MEM_STORE_PATH: file },
+    env: { ...process.env, GHCP_MEM_STORE_PATH: file, GHCP_MEM_ALLOW_CROSS_REPO: 'true' },
   });
   assert.equal(child.status, 0, child.stderr);
   const response = JSON.parse(child.stdout.split('\n').find((l) => l.trim())!);
@@ -175,7 +175,7 @@ test('retrieval: shared-term boundary cases are labeled low-confidence, not bluf
         }) + '\n',
       encoding: 'utf8',
       timeout: 15000,
-      env: { ...process.env, GHCP_MEM_STORE_PATH: file },
+      env: { ...process.env, GHCP_MEM_STORE_PATH: file, GHCP_MEM_ALLOW_CROSS_REPO: 'true' },
     });
     assert.equal(child.status, 0, child.stderr);
     return JSON.parse(
@@ -236,7 +236,7 @@ test('grounding: MCP search results carry decisionGrounding per decision', (t) =
       }) + '\n',
     encoding: 'utf8',
     timeout: 15000,
-    env: { ...process.env, GHCP_MEM_STORE_PATH: file },
+    env: { ...process.env, GHCP_MEM_STORE_PATH: file, GHCP_MEM_ALLOW_CROSS_REPO: 'true' },
   });
   assert.equal(child.status, 0, child.stderr);
   const body = JSON.parse(

@@ -1,5 +1,14 @@
 import * as vscode from 'vscode';
-import { createHash } from 'crypto';
+import {
+  hashScopeId,
+  MAX_GIT_CONFIG_BYTES,
+  originFromGitConfig,
+  repoScopeForRemote,
+} from './repoScopeCore';
+import type { RepoScopeInfo } from './repoScopeCore';
+
+export { normalizeRemoteUrl } from './repoScopeCore';
+export type { RepoScopeInfo } from './repoScopeCore';
 
 /**
  * Derive a stable "repo scope" identifier so memories can be partitioned by
@@ -14,15 +23,6 @@ import { createHash } from 'crypto';
  * The result is a short SHA-256 prefix so the value is opaque and stable
  * across machines for the same logical repo.
  */
-
-export interface RepoScopeInfo {
-  /** Opaque stable identifier (16-hex SHA-256 prefix). */
-  id: string;
-  /** Human-readable label for UI ("github.com/foo/bar" or workspace name). */
-  label: string;
-  /** True when we resolved a git remote (highest-confidence scope). */
-  fromGitRemote: boolean;
-}
 
 const NO_WORKSPACE: RepoScopeInfo = {
   id: 'no-workspace',
@@ -69,13 +69,9 @@ export async function getRepoScope(): Promise<RepoScopeInfo> {
   }
 
   const info: RepoScopeInfo = remote
-    ? {
-        id: hashId(`git:${remote}`),
-        label: prettyRemote(remote),
-        fromGitRemote: true,
-      }
+    ? repoScopeForRemote(remote)
     : {
-        id: hashId(`ws:${key}`),
+        id: hashScopeId(`ws:${key}`),
         label: folder.name,
         fromGitRemote: false,
       };
@@ -94,15 +90,11 @@ export function getRepoScopeSync(): RepoScopeInfo {
   const folder = vscode.workspace.workspaceFolders?.[0];
   if (!folder) return NO_WORKSPACE;
   return {
-    id: hashId(`ws:${folder.uri.toString()}`),
+    id: hashScopeId(`ws:${folder.uri.toString()}`),
     label: folder.name,
     fromGitRemote: false,
   };
 }
-
-/** Hard ceiling on .git/config size we'll parse. Any sane config is well under 64 KB;
- *  going higher means we're either being fed a fake file or something is wrong. */
-const MAX_GIT_CONFIG_BYTES = 1_000_000;
 
 async function readGitRemote(workspaceUri: vscode.Uri): Promise<string | undefined> {
   // Read .git/config directly — avoids spawning a child process which is
@@ -123,37 +115,5 @@ async function readGitRemote(workspaceUri: vscode.Uri): Promise<string | undefin
     );
     return undefined;
   }
-  const text = Buffer.from(bytes).toString('utf-8');
-  // Look for [remote "origin"] block, then the url = ... line within it.
-  const re = /\[remote\s+"origin"\][^[]*?url\s*=\s*([^\r\n]+)/i;
-  const m = re.exec(text);
-  if (!m) return undefined;
-  return normalizeRemoteUrl(m[1].trim());
-}
-
-/**
- * Normalize common git URL forms so the same repo always maps to the same id:
- *   git@github.com:foo/bar.git    → github.com/foo/bar
- *   https://github.com/foo/bar.git → github.com/foo/bar
- *   ssh://git@github.com/foo/bar  → github.com/foo/bar
- */
-export function normalizeRemoteUrl(url: string): string {
-  let s = url.trim();
-  // SSH shorthand: git@host:path
-  const ssh = /^git@([^:]+):(.+)$/.exec(s);
-  if (ssh) s = `https://${ssh[1]}/${ssh[2]}`;
-  // ssh://, https://, http://
-  s = s.replace(/^[a-z]+:\/\//i, '');
-  s = s.replace(/^[^@]+@/, ''); // strip user@
-  s = s.replace(/\.git$/i, '');
-  s = s.replace(/\/+$/g, '');
-  return s.toLowerCase();
-}
-
-function prettyRemote(normalized: string): string {
-  return normalized;
-}
-
-function hashId(input: string): string {
-  return createHash('sha256').update(input).digest('hex').slice(0, 16);
+  return originFromGitConfig(Buffer.from(bytes).toString('utf-8'));
 }

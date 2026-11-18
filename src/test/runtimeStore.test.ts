@@ -95,6 +95,15 @@ test('ContextStore — branch-confined lifecycle memories vanish off their branc
   );
 });
 
+test('ContextStore — an invalid committed policy suspends writes instead of allowing them', async () => {
+  const store = new ContextStore(new InMemoryMemento() as any);
+  store.setOrgPolicyError('version must be 1');
+  assert.equal(store.orgPolicyState, 'invalid');
+  await assert.rejects(store.addSession(makeSession()), /writes are suspended/);
+  store.setOrgPolicy(undefined);
+  assert.equal(store.orgPolicyState, 'absent');
+});
+
 test('ContextStore — committed org policy gates writes by scope and author kind', async () => {
   const store = quietStore();
   store.setOrgPolicy(

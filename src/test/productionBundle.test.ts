@@ -13,9 +13,10 @@
 import { strict as assert } from 'node:assert';
 import { before, test } from 'node:test';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { probeMcpServer } from '../mcpProbe';
 
 const root = resolve(__dirname, '..', '..', '..');
 
@@ -74,6 +75,22 @@ test('production mcpServer starts under plain node (no NODE_PATH) and answers in
   assert.ok(init.result?.serverInfo?.version, 'initialize must carry a version');
   const tools = JSON.parse(lines[1]);
   assert.ok(Array.isArray(tools.result?.tools) && tools.result.tools.length > 0, 'tools listed');
+});
+
+test('the production bundle passes the launch check from a path with spaces and reports its version', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'ghcp prod launch '));
+  const bundle = join(directory, 'mcp server.js');
+  copyFileSync(join(root, 'out', 'mcpServer.js'), bundle);
+  const packageVersion = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version;
+  const result = await probeMcpServer({
+    command: process.execPath,
+    args: [bundle],
+    env: cleanEnv({ GHCP_MEM_STORE_PATH: join(directory, 'sessions.json') }),
+  });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.serverVersion, packageVersion);
+  assert.ok(result.protocolVersion);
+  assert.ok((result.toolCount ?? 0) > 0);
 });
 
 test('production ciSeeder and agentBridge bundles start under plain node', () => {

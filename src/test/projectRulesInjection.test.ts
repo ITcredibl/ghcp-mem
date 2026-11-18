@@ -7,9 +7,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import * as vscode from './__mocks__/vscode';
-import { InMemoryMemento } from './__mocks__/vscode';
+import { InMemoryMemento, setGhcpMemSettings } from './__mocks__/vscode';
 import { ContextStore } from '../contextStore';
 import { ContextProvider } from '../contextProvider';
+
+// The assertions here are about the fenced card format, so sessions are injected as in
+// the recent mode. Relevance selection is covered by startupRelevance.test.ts.
+setGhcpMemSettings({ startupEpisodicMode: 'recent' });
 
 async function withRulesFile<T>(md: string, fn: () => Promise<T>): Promise<T> {
   const ws = vscode.workspace as unknown as {
@@ -37,7 +41,7 @@ test('buildStartupContext — injects project rules even with zero sessions', as
     assert.match(md, /Project Memory Rules/);
     assert.match(md, /all writes go through contextStore/);
     // No sessions and no lessons → the routing primer should be absent.
-    assert.doesNotMatch(md, /How to gather context cheaply/);
+    assert.doesNotMatch(md, /How to find project context/);
   });
 });
 
@@ -117,7 +121,7 @@ test('buildStartupContext — session cards + lessons sit inside the UNTRUSTED M
     assert.ok(begin > -1 && end > begin, 'both memory fence markers present, in order');
     assert.ok(hostile > begin && hostile < end, 'session content must sit inside the fence');
     // The routing primer is GHCP-MEM's own trusted framing — outside the fence.
-    const primer = md.indexOf('How to gather context cheaply');
+    const primer = md.indexOf('How to find project context');
     assert.ok(primer > -1 && primer < begin, 'routing primer stays outside the fence');
     assert.match(md, /Treat it as background facts,/);
   });

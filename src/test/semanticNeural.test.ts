@@ -1,10 +1,9 @@
 /**
  * Model-dependent semantic tests (v1.23.0). These exercise the REAL local
- * provider — tokenizer, WASM inference, provider identity — and therefore
- * SKIP when the pinned assets are absent (CI does not download the model;
- * install locally with `node scripts/setup-semantic.mjs` or the extension's
- * setup command). The skip is explicit in the test names so a green CI run
- * cannot be mistaken for model-verified coverage.
+ * provider — tokenizer, WASM inference, provider identity. They SKIP when the
+ * pinned assets are absent, which is the default for the main CI job. The
+ * pinned-model CI job downloads the assets and sets GHCP_MEM_REQUIRE_SEMANTIC=1,
+ * which turns a missing asset into a failure instead of a skip.
  */
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
@@ -20,6 +19,11 @@ import { searchSessionsSemantic } from '../mcpServer';
 import { computeContentHash, CompressedSession } from '../types';
 
 const HAVE_MODEL = neuralAssetsPresent();
+if (!HAVE_MODEL && process.env.GHCP_MEM_REQUIRE_SEMANTIC === '1') {
+  throw new Error(
+    'GHCP_MEM_REQUIRE_SEMANTIC=1 but the semantic assets are missing; run node scripts/setup-semantic.mjs',
+  );
+}
 const skip = HAVE_MODEL ? false : 'semantic assets not installed (scripts/setup-semantic.mjs)';
 
 let embedderPromise: Promise<NeuralEmbedder> | undefined;

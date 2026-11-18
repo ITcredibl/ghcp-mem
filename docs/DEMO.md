@@ -334,17 +334,18 @@ Terminal (from the repo root):
 npm test
 ```
 
-You should see **777 tests pass**, including encrypted MCP writes, malformed deletes, bounded retrieval, checkpoint integrity/expiry, metadata-only adapters, matched-run accounting, durable task journals, process races, interruption recovery, scoped resume, verifier policy and owner purge.
+You should see **878 tests** (874 pass; the 4 semantic-model tests skip until `scripts/setup-semantic.mjs` installs the assets), including encrypted MCP writes, malformed deletes, bounded retrieval, checkpoint integrity/expiry, metadata-only adapters, matched-run accounting, durable task journals, process races, interruption recovery, scoped resume, verifier policy and owner purge.
 
 For the task-continuity demo, run `npm run test:tasks`. The scripted workflow starts a shared task under a Copilot-labelled principal, resumes under a Claude-labelled principal, rejects client-supplied privileges, requires an authorized verifier to complete, and checks the public MCP context excludes unrelated repository/branch history. Separate scenarios exercise process interruption and competing writers. These are deterministic protocol tests, not live model demonstrations. Launcher configuration and limitations are documented in the README's Durable Task Continuity section.
 
 ```
-ℹ tests 597
-ℹ pass 597
+ℹ tests 878
+ℹ pass 835
 ℹ fail 0
+ℹ skipped 4
 ```
 
-Plus the CI pipeline runs three additional gates: `npm run lint` → `npm test` → `node scripts/eval-check.js` → `node scripts/bench-search.js` → `node scripts/smoke.js` → `npm run bundle:prod` → `vsce package`. All on **ubuntu × windows × node 20**.
+The CI pipeline also runs the format check, the release-consistency gate, lint, typecheck, the five retrieval eval gates (`eval:check`, `eval:gold`, `eval:paraphrase`, `eval:dev`, `eval:frozen`), the search-latency benchmark, the production bundle, and `vsce package`. All on **ubuntu × windows × node 20**.
 
 ---
 
@@ -378,6 +379,6 @@ Plus the CI pipeline runs three additional gates: `npm run lint` → `npm test` 
 
 [← Back to README](../README.md) · [Competitive analysis](COMPARISON.md) · [Report an issue](https://github.com/ITcredibl/ghcp-mem/issues)
 
-<sub>**Demo script for GHCP-MEM v1.24.0** · 777 tests · zero native deps · zero ports · CI ubuntu × windows × node 20 · Prettier-gated</sub>
+<sub>**Demo script for GHCP-MEM v1.24.0** · 878 tests · zero native deps · zero ports · CI ubuntu × windows × node 20 · Prettier-gated</sub>
 
 </div>

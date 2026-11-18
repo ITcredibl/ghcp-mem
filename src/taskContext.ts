@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import { promises as fs } from 'node:fs';
 import { join, relative, isAbsolute } from 'node:path';
 import { estimatedContextTokens } from './contextBudget';
+import type { SourceReport } from './sourceStatus';
 import {
   assertTaskAccess,
   scopeMatches,
@@ -139,14 +140,18 @@ interface ContextItem {
   reference: string;
   text: string;
   trust: 'task-state' | 'historical' | 'launcher-authorized';
+  source?: SourceReport;
 }
+
+/** A remembered session, with its source verdict when the caller could check it. */
+export type TaskMemory = CompressedSession & { source?: SourceReport };
 
 export function compileTaskContext(
   task: AgentTask,
   principal: TaskPrincipal,
   current: ExecutionScope,
   maxTokens = 1800,
-  memories: readonly CompressedSession[] = [],
+  memories: readonly TaskMemory[] = [],
   now = Date.now(),
 ) {
   if (!Number.isSafeInteger(maxTokens) || maxTokens < 128 || maxTokens > 32000)
@@ -220,6 +225,7 @@ export function compileTaskContext(
           reference: memory.id,
           text: memory.summary,
           trust: 'historical',
+          ...(memory.source ? { source: memory.source } : {}),
         }),
       ),
   ];

@@ -164,7 +164,7 @@ These are adjacent, not equivalent:
 | Budgeted context compiler with omission receipts | ✅ (`ghcpMem_compile`) | ❌ | ❌ | ❌ | ❌ | ❌ |
 | MCP resources + prompts (not just tools) | ✅ (`memory://` resources, 4 prompts; protocol negotiation 2024-11-05 → 2026-07-28; structured tool outputs) | ❌ | ❌ | ❌ | ❌ | ❌ |
 | Encrypted at rest (user-held key) | ✅ (AES-256-GCM, keychain or passphrase; encrypted team-sync bundles) | ❌ | ❌ | ❌ | ❌ | ❌ |
-| Formal test suite | ✅ (777 `node:test` cases + synthetic and curated eval gates + bench + CI matrix ubuntu×windows) | ✅ (vitest) | 🟡 | 🟡 | ✅ (231 tests, historical snapshot) | Not independently audited in this refresh |
+| Formal test suite | ✅ (878 `node:test` cases + synthetic and curated eval gates + bench + CI matrix ubuntu×windows) | ✅ (vitest) | 🟡 | 🟡 | ✅ (231 tests, historical snapshot) | Not independently audited in this refresh |
 
 </details>
 

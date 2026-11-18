@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { SessionCapture, semanticTextSignature } from '../sessionCapture';
+import { SessionCapture } from '../sessionCapture';
+import { semanticTextSignature } from '../textSignature';
 import type { SessionEvent } from '../types';
 
 test('semantic signature ignores formatting-only edits', () => {

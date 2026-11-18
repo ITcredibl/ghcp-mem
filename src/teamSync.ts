@@ -57,6 +57,22 @@ export function shareableSessions(sessions: readonly CompressedSession[]): Compr
   );
 }
 
+/**
+ * Lessons that may leave the machine: every supporting memory must exist and be
+ * shareable. A lesson with no evidence (for example, pinned by hand) stays local
+ * until it is tied to shareable sessions.
+ */
+export function shareableLessons(
+  lessons: readonly Lesson[],
+  sessions: readonly CompressedSession[],
+): Lesson[] {
+  const shareable = new Set(shareableSessions(sessions).map((session) => session.id));
+  return lessons.filter((lesson) => {
+    const sources = lesson.sources ?? [];
+    return sources.length > 0 && sources.every((id) => shareable.has(id));
+  });
+}
+
 export function bundleFileName(scopeLabel: string, now = Date.now()): string {
   const slug =
     scopeLabel
@@ -87,7 +103,7 @@ export function exportBundle(
     exportedAt: now,
     scopeLabel: input.scopeLabel.slice(0, 200),
     sessions,
-    lessons: [...(input.lessons ?? [])],
+    lessons: shareableLessons(input.lessons ?? [], input.sessions),
   };
   const salt = generateSalt();
   const key = deriveKeyFromPassphrase(passphrase, salt);
@@ -106,7 +122,11 @@ export interface ImportResult {
 export function importBundle(
   raw: string,
   passphrase: string,
-  existing: { sessions: readonly CompressedSession[]; lessons?: readonly Lesson[] },
+  existing: {
+    sessions: readonly CompressedSession[];
+    lessons?: readonly Lesson[];
+    tombstones?: readonly { id: string }[];
+  },
 ): ImportResult {
   if (!isEncryptedEnvelope(raw))
     throw new Error('Not a GHCP-MEM sync bundle (missing encryption envelope)');
@@ -116,7 +136,11 @@ export function importBundle(
   if (!bundle) throw new Error('Wrong passphrase, or the bundle is corrupt');
   if (bundle.kind !== BUNDLE_KIND || bundle.version !== 1 || !Array.isArray(bundle.sessions))
     throw new Error('Unsupported sync bundle format');
-  const knownIds = new Set(existing.sessions.map((session) => session.id));
+  // Memories this store deleted count as known, so a bundle cannot bring them back.
+  const knownIds = new Set([
+    ...existing.sessions.map((session) => session.id),
+    ...(existing.tombstones ?? []).map((tombstone) => tombstone.id),
+  ]);
   const knownHashes = new Set(
     existing.sessions.flatMap((session) => (session.contentHash ? [session.contentHash] : [])),
   );

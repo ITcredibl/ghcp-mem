@@ -1,5 +1,11 @@
 import * as vscode from 'vscode';
-import { CompressedSession, ContextDatabase, ObservationType, getConfig } from './types';
+import {
+  CompressedSession,
+  ContextDatabase,
+  ObservationType,
+  SessionTombstone,
+  getConfig,
+} from './types';
 import { EmbeddingFn } from './embeddings';
 import { cosineSim } from './vectorMath';
 import { embeddingCompatible, NeuralEmbedder, sessionEmbedText } from './neuralEmbedder';
@@ -13,6 +19,10 @@ import {
 } from './searchCore';
 import { validateSessions } from './validator';
 import { getRepoScopeSync } from './repoScope';
+import { preserveUnmergeableMirror } from './mirrorGuard';
+import { dirname, join } from 'path';
+import { readStoreFile, storeSha, withFileLock, writeStoreFileAtomic } from './storeFile';
+import { MergeReport, forgetTombstones, mergeInto, recordTombstones } from './storeMerge';
 import { aggregateTokenSavings } from './savings';
 import { expandQuery } from './queryExpansion';
 import { walkSupersedesChain } from './entity';
@@ -25,7 +35,8 @@ import {
 } from './snippets';
 import { ConflictWarning, detectConflicts } from './conflicts';
 import { isBranchValid } from './lifecycle';
-import { evaluateWrite, OrgMemoryPolicy } from './orgPolicy';
+import { defaultPolicy, evaluateWrite, OrgMemoryPolicy } from './orgPolicy';
+import { delegatedView } from './readAuthorization';
 import { ensureTrustMigrated } from './teamSync';
 import { retrieve, RetrievalOutcome } from './retrieval';
 import {
@@ -38,7 +49,8 @@ import {
   applyRecomputedWeights,
   defaultWeights,
 } from './adaptiveWeights';
-import { Lesson } from './lessons';
+import { Lesson, reconcileLessonSources } from './lessons';
+import { TaskDescriptor, sessionRelevance, taskTerms } from './startupRelevance';
 const DB_KEY = 'ghcpMem.contextDatabase';
 // Encrypted-at-rest variant (v1.16.0): a string envelope replaces the plain
 // object under this separate key so up/downgrades between modes can never
@@ -48,6 +60,9 @@ const ADAPTIVE_KEY = 'ghcpMem.adaptiveWeights';
 const DB_VERSION = 2;
 const MAX_BACKUPS = 5;
 const BACKUP_MIN_INTERVAL_MS = 5 * 60 * 1000;
+/** A mirror write waits this long for the store lock, then retries rather than blocking the queue. */
+const MIRROR_LOCK_WAIT_MS = 3_000;
+const MIRROR_RETRY_MS = 5_000;
 
 export interface SearchFilters {
   type?: ObservationType;
@@ -57,6 +72,15 @@ export interface SearchFilters {
   tag?: string;
   /** Restrict to sessions tagged with this repoScope id (see {@link './repoScope'}). */
   repoScope?: string;
+  /**
+   * Restrict candidates to these session ids. Delegated readers pass what they may
+   * see (see ContextStore.delegatedView); absent means no restriction.
+   */
+  visibleIds?: ReadonlySet<string>;
+}
+
+function withinVisible(filters: SearchFilters, session: CompressedSession): boolean {
+  return !filters.visibleIds || filters.visibleIds.has(session.id);
 }
 
 /**
@@ -123,11 +147,10 @@ export class ContextStore implements vscode.Disposable {
    * Legacy sessions without a lifecycle are never filtered.
    */
   private currentBranch?: string;
-  /**
-   * Committed organization memory policy (v1.20.0), loaded by the extension
-   * from .github/memory/policy.json when present. Enforced on addSession.
-   */
+  /** Committed organization memory policy (v1.20.0), loaded by the extension from .github/memory/policy.json. */
   private orgPolicy?: OrgMemoryPolicy;
+  /** Why the committed policy could not be read; set means writes and injection are suspended. */
+  private orgPolicyError?: string;
   /** Queue to serialize syncToDisk calls and prevent interleaved writes. */
   private syncQueue: Promise<void> = Promise.resolve();
   /**
@@ -149,11 +172,20 @@ export class ContextStore implements vscode.Disposable {
    * verifies the key before construction, so this is a defensive backstop.
    */
   private encryptionLockedOut = false;
+  /** Hash of the last mirror snapshot this process wrote; a different file on disk was written elsewhere. */
+  private lastMirrorSha: string | undefined;
+  /** Set after a failed mirror write, so a persistent failure is logged once rather than on every retry. */
+  private mirrorWarned = false;
 
   constructor(
     private readonly globalState: vscode.Memento,
     private readonly backupDir?: vscode.Uri,
     private readonly encryption?: { key: Buffer; mode: EncryptionMode; salt?: Buffer },
+    /**
+     * The shared store file this store mirrors (see storeFile.ts). Omitted for
+     * in-memory stores, so tests and benchmarks never touch the user's profile.
+     */
+    private readonly mirrorFile?: string,
   ) {
     this.db = this.load();
     // TRUST-001 (v1.22.0): one-shot upgrade of pre-receiver-owned-trust data.
@@ -351,12 +383,38 @@ export class ContextStore implements vscode.Disposable {
     this.currentBranch = branch?.trim() || undefined;
   }
 
+  getCurrentBranch(): string | undefined {
+    return this.currentBranch;
+  }
+
   setOrgPolicy(policy: OrgMemoryPolicy | undefined): void {
     this.orgPolicy = policy;
+    this.orgPolicyError = undefined;
+  }
+
+  /**
+   * A committed policy that fails to parse fails closed, as it does for MCP reads and
+   * writes: writes and startup injection stop until the file is fixed or removed.
+   */
+  setOrgPolicyError(reason: string): void {
+    this.orgPolicy = undefined;
+    this.orgPolicyError = reason;
+  }
+
+  get orgPolicyState(): 'absent' | 'valid' | 'invalid' {
+    if (this.orgPolicyError !== undefined) return 'invalid';
+    return this.orgPolicy ? 'valid' : 'absent';
   }
 
   async addSession(session: CompressedSession): Promise<void> {
     const config = getConfig();
+    if (this.orgPolicyError !== undefined) {
+      throw new Error(
+        `Committed memory policy is invalid, so writes are suspended: ${this.orgPolicyError}`,
+      );
+    }
+    // A memory deleted here or elsewhere must not return through a capture or import that reuses its id.
+    if (this.getTombstones().some((t) => t.id === session.id)) return;
 
     // v1.20.0: committed organization policy gates writes by scope + author
     // kind. No policy (the default) allows everything — enforcement is opted
@@ -461,6 +519,10 @@ export class ContextStore implements vscode.Disposable {
         this.db.sessions.length - config.maxStoredSessions,
       );
       for (const d of dropped) this.removeFromIndex(d);
+      recordTombstones(
+        this.db,
+        dropped.map((d) => d.id),
+      );
     }
     // Size cap is the last line of defence after count/age limits.
     this.enforceSizeCap();
@@ -479,17 +541,17 @@ export class ContextStore implements vscode.Disposable {
     const config = getConfig();
     if (!config.retentionDays || config.retentionDays <= 0) return;
     const cutoff = Date.now() - config.retentionDays * 24 * 60 * 60 * 1000;
-    const before = this.db.sessions.length;
-    this.db.sessions = this.db.sessions.filter((s) => {
-      if (Math.max(s.endTime, s.importedAt ?? 0) < cutoff) {
-        this.removeFromIndex(s);
-        return false;
-      }
-      return true;
-    });
-    if (this.db.sessions.length !== before) {
-      await this.persist();
-    }
+    const expired = this.db.sessions.filter((s) => Math.max(s.endTime, s.importedAt ?? 0) < cutoff);
+    if (expired.length === 0) return;
+    const expiredSet = new Set(expired);
+    for (const s of expired) this.removeFromIndex(s);
+    this.db.sessions = this.db.sessions.filter((s) => !expiredSet.has(s));
+    recordTombstones(
+      this.db,
+      expired.map((s) => s.id),
+    );
+    this.reconcileLessonEvidence();
+    await this.persist();
   }
 
   /**
@@ -516,6 +578,7 @@ export class ContextStore implements vscode.Disposable {
     // Evict oldest endTime first until under cap or down to one session.
     const sorted = [...this.db.sessions].sort((a, b) => a.endTime - b.endTime);
     let evicted = 0;
+    const evictedIds: string[] = [];
     for (const s of sorted) {
       if (this.db.sessions.length <= 1) break;
       this.removeFromIndex(s);
@@ -526,8 +589,10 @@ export class ContextStore implements vscode.Disposable {
       // but close enough — we re-verify with one final stringify below if needed.
       remainingBytes -= JSON.stringify(s).length + 1;
       evicted++;
+      evictedIds.push(s.id);
       if (remainingBytes <= capBytes) break;
     }
+    recordTombstones(this.db, evictedIds);
     return evicted;
   }
 
@@ -618,10 +683,13 @@ export class ContextStore implements vscode.Disposable {
   }
 
   async deleteSession(id: string): Promise<boolean> {
+    if (!this.db.sessions.some((s) => s.id === id)) await this.pullExternal();
     const i = this.db.sessions.findIndex((s) => s.id === id);
     if (i === -1) return false;
-    this.removeFromIndex(this.db.sessions[i]);
-    this.db.sessions.splice(i, 1);
+    const [removed] = this.db.sessions.splice(i, 1);
+    this.removeFromIndex(removed);
+    recordTombstones(this.db, [removed.id]);
+    this.reconcileLessonEvidence();
     await this.persist();
     return true;
   }
@@ -629,13 +697,23 @@ export class ContextStore implements vscode.Disposable {
   /** Batch-delete multiple sessions with a single persist() call. */
   async deleteSessions(ids: string[]): Promise<number> {
     const idSet = new Set(ids);
-    const before = this.db.sessions.length;
     const toRemove = this.db.sessions.filter((s) => idSet.has(s.id));
+    if (toRemove.length === 0) return 0;
     for (const s of toRemove) this.removeFromIndex(s);
     this.db.sessions = this.db.sessions.filter((s) => !idSet.has(s.id));
-    const removed = before - this.db.sessions.length;
-    if (removed > 0) await this.persist();
-    return removed;
+    recordTombstones(
+      this.db,
+      toRemove.map((s) => s.id),
+    );
+    this.reconcileLessonEvidence();
+    await this.persist();
+    return toRemove.length;
+  }
+
+  /** Lessons must not outlive the sessions they were derived from. */
+  private reconcileLessonEvidence(): void {
+    if (!this.db.lessons?.length) return;
+    this.db.lessons = reconcileLessonSources(this.db.lessons, this.db.sessions).lessons;
   }
 
   async addTag(id: string, tag: string): Promise<boolean> {
@@ -876,6 +954,16 @@ export class ContextStore implements vscode.Disposable {
     return [...(this.db.lessons ?? [])];
   }
 
+  /**
+   * Sessions and lessons an anonymous delegated reader (language-model tools, the
+   * startup block written into workspace files) may see. Fails closed while the
+   * committed policy is invalid.
+   */
+  delegatedView(): { sessions: CompressedSession[]; lessons: Lesson[] } {
+    if (this.orgPolicyError !== undefined) return { sessions: [], lessons: [] };
+    return delegatedView(this.db, this.orgPolicy ?? defaultPolicy());
+  }
+
   /** Look up a lesson by full id or unique id prefix. */
   getLessonById(idOrPrefix: string): Lesson | undefined {
     const key = idOrPrefix.trim();
@@ -1042,7 +1130,7 @@ export class ContextStore implements vscode.Disposable {
 
     // Filter retracted sessions — they're kept on disk for audit but never
     // surface in retrieval.
-    candidates = candidates.filter((s) => !s.retracted);
+    candidates = candidates.filter((s) => !s.retracted && withinVisible(filters, s));
 
     // v1.20.0: lifecycle branch validity — memories below `merged` captured on
     // a DIFFERENT branch are speculative here and excluded. Sessions without a
@@ -1220,7 +1308,7 @@ export class ContextStore implements vscode.Disposable {
     limit = 10,
   ): Promise<RetrievalOutcome> {
     const wsId = vscode.workspace.workspaceFolders?.[0]?.uri.toString();
-    let candidates = this.db.sessions.filter((s) => !s.retracted);
+    let candidates = this.db.sessions.filter((s) => !s.retracted && withinVisible(filters, s));
     if (this.currentBranch)
       candidates = candidates.filter((s) => isBranchValid(s, this.currentBranch));
     if (filters.type) candidates = candidates.filter((s) => s.observationType === filters.type);
@@ -1357,7 +1445,7 @@ export class ContextStore implements vscode.Disposable {
 
     // Apply session-level filters before decomposing so we don't bother
     // building snippets for sessions we'd reject anyway.
-    let scoped = sessionPool.filter((s) => !s.retracted);
+    let scoped = sessionPool.filter((s) => !s.retracted && withinVisible(filters, s));
     if (this.currentBranch) scoped = scoped.filter((s) => isBranchValid(s, this.currentBranch));
     if (filters.type) scoped = scoped.filter((s) => s.observationType === filters.type);
     if (filters.sinceTs) scoped = scoped.filter((s) => s.endTime >= filters.sinceTs!);
@@ -1429,11 +1517,14 @@ export class ContextStore implements vscode.Disposable {
    *                   + (problemsSolved.length ? 4 : 0)
    *                   + (observationType !== 'unknown' ? 1 : 0)
    *
+   * With a task, only memories that share a term with it are candidates, and
+   * relevance outranks recency.
+   *
    * Returns sessions in chronological (oldest-first) order to keep the
    * inject narrative flowing forwards — matching the existing
    * `getRecentSessions` contract used by the chat participant.
    */
-  getStartupCandidates(count: number): CompressedSession[] {
+  getStartupCandidates(count: number, task?: TaskDescriptor): CompressedSession[] {
     const config = getConfig();
     // Choose the candidate pool based on the configured scope.
     let workspace: CompressedSession[];
@@ -1455,11 +1546,18 @@ export class ContextStore implements vscode.Disposable {
       }
     }
     if (workspace.length === 0) return [];
-    // Exclude retracted sessions and sessions superseded by a more recent
-    // one. Both stay on disk for audit but we never want the auto-injected
-    // brief to surface a contradicted/retracted memory.
-    workspace = workspace.filter((s) => !s.retracted && !s.supersededBy && !s.lowQuality);
+    // The brief is written where every agent in the workspace reads it, so it
+    // carries only what a delegated reader may see. Superseded sessions stay on
+    // disk for audit but must not surface as current guidance.
+    const visible = new Set(this.delegatedView().sessions.map((s) => s.id));
+    workspace = workspace.filter((s) => visible.has(s.id) && !s.supersededBy && !s.lowQuality);
     if (workspace.length === 0) return [];
+    // With a task, only memories that share a term with it are candidates at all.
+    const terms = task ? taskTerms(task) : undefined;
+    if (terms) {
+      workspace = workspace.filter((s) => sessionRelevance(s, terms) > 0);
+      if (workspace.length === 0) return [];
+    }
     // Conflict-aware: if a newer session in the pool contradicts an older
     // one (shared file/topic + contradiction marker), drop the older side
     // so the injected brief doesn't carry both contradicting decisions.
@@ -1483,7 +1581,8 @@ export class ContextStore implements vscode.Disposable {
         (s.decisions.length ? 4 : 0) +
         (s.problemsSolved.length ? 4 : 0) +
         (s.observationType !== 'unknown' ? 1 : 0);
-      return { s, score: recency + importance };
+      const relevance = terms ? sessionRelevance(s, terms) * 10 : 0;
+      return { s, score: recency + importance + relevance };
     });
     scored.sort((a, b) => {
       if (b.score !== a.score) return b.score - a.score;
@@ -1495,9 +1594,16 @@ export class ContextStore implements vscode.Disposable {
     return top;
   }
 
+  /** Remove every memory, including ones only another writer has seen. */
   async clear(): Promise<void> {
+    await this.pullExternal();
+    recordTombstones(
+      this.db,
+      this.db.sessions.map((s) => s.id),
+    );
     this.db.sessions = [];
     this.index.clear();
+    this.reconcileLessonEvidence();
     this.db.lastUpdated = Date.now();
     await this.persist();
   }
@@ -1505,16 +1611,19 @@ export class ContextStore implements vscode.Disposable {
   async clearWorkspace(): Promise<number> {
     const wsId = vscode.workspace.workspaceFolders?.[0]?.uri.toString();
     if (!wsId) return 0;
-    const before = this.db.sessions.length;
+    await this.pullExternal();
     const toRemove = this.db.sessions.filter((s) => s.workspaceId === wsId);
+    if (toRemove.length === 0) return 0;
     for (const s of toRemove) this.removeFromIndex(s);
     this.db.sessions = this.db.sessions.filter((s) => s.workspaceId !== wsId);
-    const removed = before - this.db.sessions.length;
-    if (removed > 0) {
-      this.db.lastUpdated = Date.now();
-      await this.persist();
-    }
-    return removed;
+    recordTombstones(
+      this.db,
+      toRemove.map((s) => s.id),
+    );
+    this.reconcileLessonEvidence();
+    this.db.lastUpdated = Date.now();
+    await this.persist();
+    return toRemove.length;
   }
 
   async purgeSession(id: string): Promise<boolean> {
@@ -1534,10 +1643,20 @@ export class ContextStore implements vscode.Disposable {
       throw new Error('Invalid memory JSON format');
     }
     if (!merge) {
+      await this.pullExternal();
+      recordTombstones(
+        this.db,
+        this.db.sessions.map((s) => s.id),
+      );
       this.db.sessions = [];
       this.index.clear();
     }
-    const existingIds = new Set(this.db.sessions.map((s) => s.id));
+    // A merge never resurrects a memory this store deleted; a replace starts empty.
+    const existingIds = new Set([
+      ...this.db.sessions.map((s) => s.id),
+      ...(merge ? this.getTombstones().map((t) => t.id) : []),
+    ]);
+    const importedIds: string[] = [];
     const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     let imported = 0;
     let skippedInvalid = 0;
@@ -1559,8 +1678,10 @@ export class ContextStore implements vscode.Disposable {
       };
       this.db.sessions.push(sanitized);
       this.indexSession(sanitized);
+      importedIds.push(sanitized.id);
       imported++;
     }
+    forgetTombstones(this.db, importedIds);
     this.db.sessions.sort((a, b) => a.startTime - b.startTime);
     await this.persist();
     return { imported, skippedInvalid };
@@ -1737,13 +1858,13 @@ export class ContextStore implements vscode.Disposable {
    * Coalesce disk mirror writes. Marks the mirror dirty and (re)arms a short
    * debounce timer; the actual serialize+write runs once the burst settles.
    */
-  private scheduleDiskSync(): void {
+  private scheduleDiskSync(delayMs = ContextStore.DISK_DEBOUNCE_MS): void {
     this.diskDirty = true;
     if (this.diskFlushTimer) return;
     this.diskFlushTimer = setTimeout(() => {
       this.diskFlushTimer = undefined;
       this.flushDiskSync();
-    }, ContextStore.DISK_DEBOUNCE_MS);
+    }, delayMs);
     // Don't keep the event loop (or test process) alive just for the mirror.
     (this.diskFlushTimer as { unref?: () => void }).unref?.();
   }
@@ -1752,7 +1873,12 @@ export class ContextStore implements vscode.Disposable {
   private flushDiskSync(): Promise<void> {
     if (!this.diskDirty) return this.syncQueue;
     this.diskDirty = false;
-    this.syncQueue = this.syncQueue.then(() => this.syncToDisk()).catch(() => {});
+    return this.enqueueMirror(() => this.syncToDisk());
+  }
+
+  /** Every shared-store read and write runs here, one at a time. */
+  private enqueueMirror(task: () => Promise<void>): Promise<void> {
+    this.syncQueue = this.syncQueue.then(task).catch(() => {});
     return this.syncQueue;
   }
 
@@ -1788,44 +1914,88 @@ export class ContextStore implements vscode.Disposable {
   }
 
   /**
-   * Mirror the database to `~/.ghcp-mem/sessions.json` for the standalone
-   * MCP server. Non-fatal on error (e.g. sandboxed FS, read-only HOME).
-   *
-   * Writes via tmp-file + rename so concurrent MCP readers never observe a
-   * partially written / truncated JSON document, and uses compact JSON to
-   * cut disk I/O roughly in half versus pretty-printed output.
+   * Commit the store to the shared store file. Runs through `enqueueMirror`. A busy
+   * lock or an I/O failure keeps the mirror dirty and retries later.
    */
   private async syncToDisk(): Promise<void> {
     try {
-      // Lazy-load fs so test mocks of the store don't need node:fs.
-      // eslint-disable-next-line @typescript-eslint/no-var-requires
-      const fs = require('fs').promises as typeof import('fs').promises;
-      // eslint-disable-next-line @typescript-eslint/no-var-requires
-      const os = require('os') as typeof import('os');
-      // eslint-disable-next-line @typescript-eslint/no-var-requires
-      const path = require('path') as typeof import('path');
-      const dir = path.join(os.homedir(), '.ghcp-mem');
-      await fs.mkdir(dir, { recursive: true });
-      // Restrict directory to owner-only on creation (best-effort on non-POSIX).
-      try {
-        await fs.chmod(dir, 0o700);
-      } catch {
-        /* ignore on Windows */
-      }
-      const finalPath = path.join(dir, 'sessions.json');
-      const tmpPath = `${finalPath}.${process.pid}.tmp`;
-      if (this.encryptionLockedOut) return;
-      await fs.writeFile(tmpPath, this.serializeDbString(), { encoding: 'utf8', mode: 0o600 });
-      await fs.rename(tmpPath, finalPath);
-      // Ensure permissions if the file already existed with wrong mode.
-      try {
-        await fs.chmod(finalPath, 0o600);
-      } catch {
-        /* ignore on Windows */
-      }
-    } catch {
-      // ignore
+      await this.reconcileMirror(true);
+      this.mirrorWarned = false;
+    } catch (err) {
+      if (!this.mirrorWarned) console.warn('[GHCP-MEM] shared store sync deferred; retrying:', err);
+      this.mirrorWarned = true;
+      this.scheduleDiskSync(MIRROR_RETRY_MS);
     }
+  }
+
+  /**
+   * Absorb changes other writers made to the shared store file (the MCP server,
+   * the CI seeder, another VS Code window). Called at activation and before any
+   * operation that replaces the whole store.
+   */
+  async pullExternal(): Promise<void> {
+    if (!this.mirrorFile) return;
+    await this.enqueueMirror(async () => {
+      try {
+        await this.reconcileMirror(false);
+      } catch (err) {
+        console.warn('[GHCP-MEM] could not read the shared store:', err);
+      }
+    });
+  }
+
+  /**
+   * Under the store lock: absorb what other writers changed, then (for a sync)
+   * commit the merged state. A pull leaves the file untouched.
+   */
+  private async reconcileMirror(write: boolean): Promise<void> {
+    const file = this.mirrorFile;
+    if (!file || this.encryptionLockedOut) return;
+    await withFileLock(
+      file,
+      async () => {
+        const external = await readStoreFile(file, this.encryption?.key);
+        if (external.status === 'unreadable') {
+          // Content this key cannot read or merge is kept before it is replaced.
+          if (write) {
+            const preserved = await preserveUnmergeableMirror(
+              external.raw,
+              join(dirname(file), 'backups'),
+            );
+            console.warn(`[GHCP-MEM] shared store was unreadable with this key; kept ${preserved}`);
+          }
+        } else if (external.status === 'ok' && external.sha !== this.lastMirrorSha) {
+          const report = mergeInto(this.db, external.db);
+          if (report.changed) await this.applyMerge(report);
+          if (!write) {
+            // The file's content is now part of this store, so the next sync need not merge it again.
+            this.lastMirrorSha = external.sha;
+            if (report.changed) this.scheduleDiskSync();
+          }
+        }
+        if (write) {
+          const payload = this.serializeDbString();
+          await writeStoreFileAtomic(file, payload);
+          this.lastMirrorSha = storeSha(payload);
+        }
+      },
+      { waitMs: MIRROR_LOCK_WAIT_MS },
+    );
+  }
+
+  /** Apply another writer's changes to the live index, global state and open views. */
+  private async applyMerge(report: MergeReport): Promise<void> {
+    for (const s of report.removed) this.removeFromIndex(s);
+    for (const s of report.added) this.indexSession(s);
+    if (report.added.length > 0) this.db.sessions.sort((a, b) => a.startTime - b.startTime);
+    this.db.lastUpdated = Date.now();
+    await this.writeGlobalState();
+    this.onChangeEmitter.fire();
+  }
+
+  /** Ids deleted here or by another writer. Imports and restores consult this so deletions stay deleted. */
+  getTombstones(): SessionTombstone[] {
+    return [...(this.db.tombstones ?? [])];
   }
 
   /** Rotating backup: keeps the last MAX_BACKUPS JSON snapshots in globalStorageUri. */
@@ -1897,9 +2067,23 @@ export class ContextStore implements vscode.Disposable {
         keyTopics: (s.keyTopics ?? []).map(r),
       }),
     );
-    this.db = { version: DB_VERSION, sessions: sanitized, lastUpdated: Date.now() };
+    await this.pullExternal();
+    const restoredIds = new Set(sanitized.map((s) => s.id));
+    const replaced: ContextDatabase = {
+      version: DB_VERSION,
+      sessions: sanitized,
+      lastUpdated: Date.now(),
+      tombstones: this.getTombstones(),
+    };
+    recordTombstones(
+      replaced,
+      this.db.sessions.filter((s) => !restoredIds.has(s.id)).map((s) => s.id),
+    );
+    forgetTombstones(replaced, restoredIds);
+    this.db = replaced;
     await this.rebuildIndexAsync();
     await this.writeGlobalState();
+    this.scheduleDiskSync();
     this.onChangeEmitter.fire();
     return this.db.sessions.length;
   }

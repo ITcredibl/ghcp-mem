@@ -165,6 +165,10 @@
         "title": "GHCP-MEM: Show External MCP Client Config"
       },
       {
+        "command": "ghcpMem.diagnose",
+        "title": "GHCP-MEM: Diagnose Why Memory Is Missing"
+      },
+      {
         "command": "ghcpMem.filterSessions",
         "title": "GHCP-MEM: Filter Sessions...",
         "icon": "$(filter)"
@@ -778,6 +782,16 @@
           "default": false,
           "markdownDescription": "Strict mode for regulated environments. Disables terminal capture, raw snippets, team export, and MCP write tools, and stores only redacted summaries."
         },
+        "ghcpMem.allowModelEgress": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Enterprise approval to send captured text to a language model: model-based compression, the vscode.lm embedding API and token counting. Only matters when ghcpMem.enterpriseMode is on, where it is off by default. The local lexical embedder never leaves the machine."
+        },
+        "ghcpMem.allowTelemetryExport": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Enterprise approval for OpenTelemetry export (ghcpMem.otel.enabled). Only matters when ghcpMem.enterpriseMode is on, where export is off unless this is set. Export sends token counts and operation names to the collector in ghcpMem.otel.endpoint; query text stays out in enterprise mode."
+        },
         "ghcpMem.redactCloudIdentifiers": {
           "type": "boolean",
           "default": true,
@@ -926,14 +940,39 @@
         "ghcpMem.autoInjectStartupContext": {
           "type": "boolean",
           "default": true,
-          "description": "Write .github/instructions/session-memory.instructions.md on every VS Code startup and after each compression so Copilot always has recent session context."
+          "description": "Write .github/instructions/session-memory.instructions.md on every VS Code startup and after each compression so Copilot always has recent session context. Also governs CLAUDE.md and .cursor/rules, which are written only while ghcpMem.crossEditorContextFiles is on."
+        },
+        "ghcpMem.crossEditorContextFiles": {
+          "type": "boolean",
+          "default": true,
+          "description": "Write the same managed context block into CLAUDE.md (Claude Code) and .cursor/rules (Cursor), alongside the Copilot instructions file. Both files are git-ignored. Turn off to stop writing them; existing managed blocks are removed."
+        },
+        "ghcpMem.mcpCrossRepoRecall": {
+          "type": "boolean",
+          "default": false,
+          "description": "Let the GHCP-MEM MCP server registered for this workspace read memories from every repository in the store. Off (default) pins that server to this workspace's repository scope."
         },
         "ghcpMem.startupContextSessionCount": {
           "type": "number",
           "default": 3,
           "minimum": 1,
           "maximum": 20,
-          "description": "Number of recent sessions to include in the auto-injected instructions file. Kept small on purpose: the routing primer plus the top few sessions are injected statically, and everything else is retrieved on demand via @mem /search and the ghcpMem_* tools."
+          "description": "Maximum number of prior sessions to include in the auto-injected instructions file. Which sessions qualify is set by ghcpMem.startupEpisodicMode. Kept small on purpose: everything else is retrieved on demand via @mem /search and the ghcpMem_* tools."
+        },
+        "ghcpMem.startupEpisodicMode": {
+          "type": "string",
+          "enum": [
+            "relevant",
+            "recent",
+            "off"
+          ],
+          "enumDescriptions": [
+            "Inject a prior session only when it shares a term with the current branch, open files or workspace (default).",
+            "Inject the most recent prior sessions whatever the current work (the previous behavior).",
+            "Inject no prior sessions. Approved project rules and consolidated lessons are still injected."
+          ],
+          "default": "relevant",
+          "markdownDescription": "Which prior sessions the auto-injected instructions file includes. The file is refreshed at startup and after each compression. Project rules and consolidated lessons are unaffected."
         },
         "ghcpMem.compressionMode": {
           "type": "string",
@@ -1210,6 +1249,8 @@
     "bench:real": "tsc -p ./tsconfig.test.json && node scripts/setup-test-env.js && node scripts/bench-real.js",
     "bench:longmem": "tsc -p ./tsconfig.test.json && node scripts/bench-longmem.mjs",
     "measure:activation": "npm run bundle:prod && tsc -p ./tsconfig.test.json && node scripts/measure-activation.js",
+    "semantic:setup": "tsc -p ./tsconfig.test.json && node scripts/setup-semantic.mjs",
+    "semantic:test": "tsc -p ./tsconfig.test.json && node scripts/setup-test-env.js && node --test out-test/src/test/semanticNeural.test.js",
     "eval:check": "tsc -p ./tsconfig.test.json && node scripts/setup-test-env.js && node scripts/eval-check.js",
     "eval:gold": "tsc -p ./tsconfig.test.json && node scripts/setup-test-env.js && node scripts/eval-check.js --gold scripts/eval-gold.json",
     "eval:paraphrase": "tsc -p ./tsconfig.test.json && node scripts/setup-test-env.js && node scripts/eval-check.js --gold scripts/eval-paraphrase.json --floors-key paraphraseFloors",

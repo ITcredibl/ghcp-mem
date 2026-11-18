@@ -124,3 +124,27 @@ test('bridge persists checkpoints and opt-in metadata while preserving corrupt s
   assert.notEqual(rejected.status, 0);
   assert.equal(readFileSync(file, 'utf8'), 'corrupt store');
 });
+
+test('ciSeeder does not restore a session that was deleted', (context) => {
+  const directory = mkdtempSync(join(tmpdir(), 'ghcp-mem-seed-tombstone-'));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  const file = join(directory, 'sessions.json');
+  const deleted = '11111111-2222-4333-8444-555555555555';
+  writeFileSync(
+    file,
+    JSON.stringify({
+      version: 2,
+      sessions: [],
+      lastUpdated: 0,
+      tombstones: [{ id: deleted, deletedAt: 1 }],
+    }),
+  );
+  const seed = spawnSync(process.execPath, [join(__dirname, '..', 'ciSeeder.js')], {
+    input: JSON.stringify({ sessions: [{ id: deleted, summary: 'seeded after deletion' }] }),
+    encoding: 'utf8',
+    timeout: 10000,
+    env: { ...process.env, GHCP_MEM_STORE_PATH: file },
+  });
+  assert.equal(seed.status, 0, seed.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).sessions, []);
+});

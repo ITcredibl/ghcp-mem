@@ -6,6 +6,7 @@ import {
   normalizeLessonKey,
   lessonId,
   rankLessons,
+  reconcileLessonSources,
   renderLessonsForInjection,
   makePinnedLesson,
   Lesson,
@@ -36,6 +37,52 @@ function makeSession(overrides: Partial<CompressedSession> = {}): CompressedSess
     retracted: overrides.retracted,
   };
 }
+
+function lessonWith(id: string, sources: string[], pinned = false): Lesson {
+  return {
+    id,
+    kind: 'semantic',
+    text: `lesson ${id}`,
+    tags: [],
+    sources,
+    supportCount: sources.length,
+    confidence: 0.8,
+    createdAt: 1,
+    updatedAt: 1,
+    ...(pinned ? { pinned: true } : {}),
+  };
+}
+
+test('reconcileLessonSources — deleted evidence is removed and unsupported derived lessons are dropped', () => {
+  const result = reconcileLessonSources(
+    [
+      lessonWith('two', ['a', 'gone']),
+      lessonWith('none', ['gone']),
+      lessonWith('pin', ['gone'], true),
+    ],
+    [{ id: 'a' }],
+  );
+  assert.equal(result.changed, true);
+  assert.deepEqual(
+    result.lessons.map((l) => [l.id, l.sources, l.supportCount]),
+    [
+      ['two', ['a'], 1],
+      ['pin', [], 1],
+    ],
+  );
+  assert.equal(reconcileLessonSources([lessonWith('ok', ['a'])], [{ id: 'a' }]).changed, false);
+});
+
+test('deriveLessons — reports evidence changes so the janitor persists them', () => {
+  const result = deriveLessons([makeSession({ id: 'live' })], [lessonWith('stale', ['gone'])], {
+    minSupport: 2,
+  });
+  assert.equal(result.evidenceChanged, true);
+  assert.equal(
+    result.lessons.some((l) => l.id === 'stale'),
+    false,
+  );
+});
 
 test('classifyLesson — procedural cues vs facts', () => {
   assert.equal(classifyLesson('To release: bump the version then push the tag'), 'procedural');

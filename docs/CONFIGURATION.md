@@ -119,7 +119,12 @@ Use `/noise <id>` to manually flag a session and `/janitor` to trigger a re-scor
 
 | Setting | Type | Default | Description |
 |---|---|---|---|
-| `ghcpMem.autoInjectStartupContext` | boolean | `true` | On startup and after each compression, write `.github/instructions/session-memory.instructions.md` (Copilot auto-injection), `CLAUDE.md`, and `.cursor/rules` with recent session context. |
+| `ghcpMem.autoInjectStartupContext` | boolean | `true` | On startup and after each compression, write `.github/instructions/session-memory.instructions.md` (Copilot auto-injection) with project rules, lessons and the prior sessions that `startupEpisodicMode` selects. |
+| `ghcpMem.startupEpisodicMode` | string | `relevant` | `relevant`: prior sessions only when they share a term with the current branch, open files or workspace. `recent`: the most recent sessions whatever the current work (the previous behavior). `off`: none. |
+| `ghcpMem.allowModelEgress` | boolean | `false` | Enterprise approval for model compression, `vscode.lm` embeddings and token counting. Only matters when `ghcpMem.enterpriseMode` is on, where these are otherwise kept local. |
+| `ghcpMem.allowTelemetryExport` | boolean | `false` | Enterprise approval for OpenTelemetry export (`ghcpMem.otel.enabled`). Only matters when `ghcpMem.enterpriseMode` is on, where export is otherwise off. |
+| `ghcpMem.crossEditorContextFiles` | boolean | `true` | Also write the same managed block to `CLAUDE.md` and `.cursor/rules` (both git-ignored). Requires `autoInjectStartupContext`; turning it off removes the managed block. |
+| `ghcpMem.mcpCrossRepoRecall` | boolean | `false` | Let the GHCP-MEM MCP server registered for this workspace read memories from every repository. Off pins it to this workspace's repository scope. |
 | `ghcpMem.startupContextSessionCount` | number | `5` | How many recent sessions (1–20) to include in the auto-injected instructions file. |
 | `ghcpMem.projectRules` | boolean | `true` | Inject durable, team-shared project rules from `.github/memory/rules.md` at the top of every Copilot/agent session. Manage with `@mem /rules` or the **GHCP-MEM: Edit Project Memory Rules** command. Commit `rules.md` to share rules with your team; secrets in it are redacted before injection. |
 | `ghcpMem.healthAlertThreshold` | number (0–100) | `30` | Show a warning notification if the memory health score falls below this value. Set to `0` to disable. |

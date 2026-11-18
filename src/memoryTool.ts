@@ -34,6 +34,8 @@ export class MemorySearchTool implements vscode.LanguageModelTool<SearchToolInpu
       type: input.type,
       workspaceOnly: input.workspaceOnly ?? true,
       tag: input.tag,
+      // The tool runs for an agent with no identity, so only delegated-visible memories qualify.
+      visibleIds: new Set(this.store.delegatedView().sessions.map((s) => s.id)),
     };
     if (typeof input.sinceDays === 'number' && input.sinceDays > 0) {
       filters.sinceTs = Date.now() - input.sinceDays * 24 * 60 * 60 * 1000;
@@ -233,7 +235,7 @@ export class MemoryLessonsTool implements vscode.LanguageModelTool<LessonsToolIn
     const { rankLessons } = await import('./lessons');
     const input = options.input;
     const limit = Math.max(1, Math.min(100, input.limit ?? 12));
-    let lessons = rankLessons(this.store.getLessons());
+    let lessons = rankLessons(this.store.delegatedView().lessons);
     if (input.kind === 'semantic' || input.kind === 'procedural') {
       lessons = lessons.filter((l) => l.kind === input.kind);
     }

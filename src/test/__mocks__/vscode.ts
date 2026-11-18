@@ -34,6 +34,20 @@ export const workspace = {
 };
 
 /**
+ * Override `ghcpMem` settings for later reads. Keys not listed keep their defaults.
+ * Returns a function that restores the previous configuration.
+ */
+export function setGhcpMemSettings(settings: Record<string, unknown>): () => void {
+  const saved = workspace.getConfiguration;
+  workspace.getConfiguration = () => ({
+    get: <V>(key: string, fallback?: V) => (key in settings ? settings[key] : fallback) as V,
+  });
+  return () => {
+    workspace.getConfiguration = saved;
+  };
+}
+
+/**
  * Class (not const object) so `vscode.Uri` works in BOTH value position
  * (`Uri.file(...)`) and type position (`root: vscode.Uri`) — TypeScript 6's
  * stricter test-compile resolution surfaces the type-position usages that

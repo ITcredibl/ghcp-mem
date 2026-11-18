@@ -21,7 +21,8 @@
  * If you ever need extra runner flags (e.g. `--test-reporter`), pass them as
  * arguments and they'll be propagated.
  */
-import { readdirSync, statSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
 
@@ -60,8 +61,18 @@ if (files.length === 0) {
 console.log(`[run-tests] discovered ${files.length} test file(s) under ${TEST_ROOT}`);
 
 const extraArgs = process.argv.slice(2); // forwarded flags, if any
-const result = spawnSync(process.execPath, ['--test', ...extraArgs, ...files], {
-  stdio: 'inherit',
-});
+// os.homedir() reads HOME / USERPROFILE on every call. Point both at a throwaway
+// directory so no test can reach a developer's real ~/.ghcp-mem store.
+const isolatedHome = mkdtempSync(join(tmpdir(), 'ghcp-mem-test-home-'));
+let status = 1;
+try {
+  const result = spawnSync(process.execPath, ['--test', ...extraArgs, ...files], {
+    stdio: 'inherit',
+    env: { ...process.env, HOME: isolatedHome, USERPROFILE: isolatedHome },
+  });
+  status = result.status ?? 1;
+} finally {
+  rmSync(isolatedHome, { recursive: true, force: true });
+}
 
-process.exit(result.status ?? 1);
+process.exit(status);

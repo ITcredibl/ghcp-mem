@@ -51,10 +51,12 @@ export async function runIdleConsolidation(
   };
 
   const surviving = store.getAllSessions();
-  const { lessons, created, reinforced } = deriveLessons(surviving, store.getLessons(), {
-    minSupport: opts.lessonMinSupport ?? 2,
-  });
-  if (created > 0 || reinforced > 0) {
+  const { lessons, created, reinforced, evidenceChanged } = deriveLessons(
+    surviving,
+    store.getLessons(),
+    { minSupport: opts.lessonMinSupport ?? 2 },
+  );
+  if (created > 0 || reinforced > 0 || evidenceChanged) {
     await store.setLessons(lessons);
   }
   report.lessonsCreated = created;
@@ -146,10 +148,12 @@ export async function runJanitor(
   // (surviving) episodic sessions into durable semantic + procedural lessons,
   // reinforcing any previously-derived ones instead of duplicating.
   const surviving = store.getAllSessions();
-  const { lessons, created, reinforced } = deriveLessons(surviving, store.getLessons(), {
-    minSupport: opts.lessonMinSupport ?? 2,
-  });
-  if (created > 0 || reinforced > 0) {
+  const { lessons, created, reinforced, evidenceChanged } = deriveLessons(
+    surviving,
+    store.getLessons(),
+    { minSupport: opts.lessonMinSupport ?? 2 },
+  );
+  if (created > 0 || reinforced > 0 || evidenceChanged) {
     await store.setLessons(lessons);
   }
   report.lessonsCreated = created;

@@ -31,6 +31,18 @@ function makeSession(overrides: Partial<CompressedSession> = {}): CompressedSess
   };
 }
 
+test('quality — a single unclassified editor event stays below the injection floor', () => {
+  const capture = makeSession({
+    summary: 'Editor activity: opened package.json while reviewing the dependency list',
+    keyTopics: ['package.json'],
+    rawEventCount: 1,
+    observationType: 'unknown',
+  });
+  assert.ok(scoreSessionQuality(capture).score < 0.3);
+  const decided = { ...capture, decisions: ['pin the release tooling to node 20'] };
+  assert.ok(scoreSessionQuality(decided).score > 0.2);
+});
+
 test('quality — empty/noise session scores low', () => {
   const r = scoreSessionQuality(makeSession({ summary: 'x' }));
   assert.ok(r.score < 0.3, `expected <0.3, got ${r.score}`);

@@ -22,7 +22,6 @@
  */
 
 import { createInterface } from 'readline';
-import { homedir } from 'os';
 import { join } from 'path';
 import { promises as fs } from 'fs';
 import { createHash, randomUUID } from 'crypto';
@@ -48,8 +47,8 @@ import { getCausalNeighbors } from './causalGraph';
 import { explainScore } from './explain';
 import { buildMermaidGraph } from './graphExport';
 import { recommend } from './router';
-import { rankLessons } from './lessons';
-import { compileContext } from './contextCompiler';
+import { rankLessons, reconcileLessonSources } from './lessons';
+import { compileContext, type CompiledContext, type ContextPlanItem } from './contextCompiler';
 import {
   buildKnowledgeGraph,
   neighborhood,
@@ -57,18 +56,30 @@ import {
   pathBetween,
 } from './knowledgeGraph';
 import { isLifecycleState, LIFECYCLE_STATES, transitionLifecycle } from './lifecycle';
-import {
-  canReadScoped,
-  formatAuthor,
-  normalizeScopeStamp,
-  parseAuthor,
-  SCOPE_LEVELS,
-} from './memoryScope';
+import { normalizeScopeStamp, parseAuthor, SCOPE_LEVELS } from './memoryScope';
 import { OUTCOME_STATUSES, recordOutcome } from './outcomes';
-import { defaultPolicy, evaluateRead, evaluateWrite, parsePolicy } from './orgPolicy';
+import { defaultPolicy, evaluateWrite, parsePolicy } from './orgPolicy';
+import {
+  assertWriteAllowed,
+  readerFromEnv,
+  readView,
+  ReadContext,
+  resolveAccessibleSession,
+  resolveScope,
+  ScopeResolution,
+} from './readAuthorization';
+import { deriveRepoScopeFromDirectory, RepoScopeInfo } from './repoScopeCore';
+import { findRepoRoot, SourceReport, sourceReports, unverifiedReport } from './sourceStatus';
 import { ensureTrustMigrated, originTrust } from './teamSync';
+import { sharedStorePath, withFileLock, writeStoreFileAtomic } from './storeFile';
+import { recordTombstones } from './storeMerge';
 import { retrieve, RetrievalAdapters, RetrievalOutcome } from './retrieval';
-import { budgetResults, estimatedContextTokens } from './contextBudget';
+import {
+  budgetEnvelope,
+  budgetResults,
+  estimatedContextTokens,
+  fitToBudget,
+} from './contextBudget';
 import { cosineSim, localEmbed } from './vectorMath';
 import {
   embeddingCompatible,
@@ -192,7 +203,7 @@ type StoredSession = CompressedSession;
 type StoredDatabase = ContextDatabase;
 
 function storePath(): string {
-  return process.env.GHCP_MEM_STORE_PATH ?? join(homedir(), '.ghcp-mem', 'sessions.json');
+  return process.env.GHCP_MEM_STORE_PATH ?? sharedStorePath();
 }
 
 // Cache the parsed database keyed by file mtime so that high-frequency tool
@@ -991,59 +1002,125 @@ async function loadOrgPolicy(): Promise<ReturnType<typeof defaultPolicy>> {
   return parsePolicy(raw);
 }
 
-/** Reader identity from the trusted launcher env; a malformed value reads as anonymous. */
-function readAccessor(): string | undefined {
-  const raw = process.env.GHCP_MEM_AGENT_ID;
-  if (!raw) return undefined;
-  try {
-    return formatAuthor(parseAuthor(raw));
-  } catch {
-    return undefined;
-  }
+/** Repository scope derived from the launcher's working directory, resolved once per process. */
+let derivedScope: Promise<RepoScopeInfo | undefined> | undefined;
+let reportedNoScope = false;
+
+let launcherRepo: Promise<{ scopeId?: string; root?: string }> | undefined;
+
+/** The repository the launcher runs in: its scope id, and the directory that holds it. */
+function launcherRepository(): Promise<{ scopeId?: string; root?: string }> {
+  launcherRepo ??= Promise.all([
+    deriveRepoScopeFromDirectory(process.cwd()),
+    findRepoRoot(process.cwd()),
+  ]).then(([scope, root]) => ({ scopeId: scope?.id, root }));
+  return launcherRepo;
 }
 
 /**
- * The single read-authorization view behind every MCP read: tools, task
- * context, resources and derived lessons. Writes keep the raw store because
- * they persist it back, so only reads go through this view.
- *
- * A session is visible when it is not retracted and the reader may see it under
- * agent privacy, repository scope and the organization read policy. A lesson is
- * withheld when any supporting session is not visible to the reader.
+ * Source verdicts for the memories a call returns. Only memories of the launcher's own
+ * repository are checked against files; the others say so instead of guessing.
  */
-function authorizedReadView(
-  db: StoredDatabase,
-  policy: ReturnType<typeof defaultPolicy>,
-): { sessions: StoredSession[]; lessons: NonNullable<StoredDatabase['lessons']> } {
-  const reader = readAccessor();
-  const repoScope = process.env.GHCP_MEM_REPO_SCOPE;
-  // The policy decision depends only on scope level and reader, so evaluate once per level.
-  const policyByLevel = new Map<string, boolean>();
-  const policyAllows = (session: StoredSession): boolean => {
-    const level = session.scopeLevel ?? 'repository';
-    let allowed = policyByLevel.get(level);
-    if (allowed === undefined) {
-      allowed = evaluateRead(policy, session, reader).allowed;
-      policyByLevel.set(level, allowed);
+async function sourceReportsFor(
+  sessions: readonly StoredSession[],
+  context: ReadContext,
+): Promise<Map<string, SourceReport>> {
+  const launcher = await launcherRepository();
+  const checkable = (session: StoredSession): boolean =>
+    context.mode === 'repo' &&
+    context.repoScope !== undefined &&
+    context.repoScope === launcher.scopeId &&
+    (session.repoScope === context.repoScope || session.workspaceId === context.repoScope);
+  const reports = await sourceReports(sessions.filter(checkable), launcher.root);
+  for (const session of sessions) {
+    if (!checkable(session)) {
+      reports.set(
+        session.id,
+        unverifiedReport('Not checked: this memory belongs to another repository.'),
+      );
     }
-    return allowed;
-  };
-  const visible = (session: StoredSession): boolean =>
-    canReadScoped(session, { author: reader }) &&
-    policyAllows(session) &&
-    (!repoScope || session.repoScope === repoScope || session.workspaceId === repoScope);
-  const hidden = new Set(db.sessions.filter((session) => !visible(session)).map((s) => s.id));
+  }
+  return reports;
+}
+
+/** Adds each included session's source verdict to its compiled plan entry. */
+function withSourceVerdicts(
+  compiled: CompiledContext,
+  sources: ReadonlyMap<string, SourceReport>,
+): Omit<CompiledContext, 'plan'> & { plan: Array<ContextPlanItem & { source?: SourceReport }> } {
   return {
-    sessions: db.sessions.filter((session) => !session.retracted && visible(session)),
-    lessons: (db.lessons ?? []).filter(
-      (lesson) =>
-        (!repoScope || lesson.scope === repoScope) &&
-        !(lesson.sources ?? []).some((id) => hidden.has(id)),
+    ...compiled,
+    plan: compiled.plan.map((item) =>
+      item.kind === 'session' && sources.has(item.id)
+        ? { ...item, source: sources.get(item.id) }
+        : item,
     ),
   };
 }
 
-/** Atomically write `db` back to disk (same rename pattern as the extension). */
+/**
+ * Identity, repository scope and organization policy for the current call. All
+ * of it comes from the trusted launcher environment, never from tool arguments.
+ */
+async function readContext(): Promise<ReadContext> {
+  const pinned =
+    Boolean(process.env.GHCP_MEM_REPO_SCOPE?.trim()) ||
+    process.env.GHCP_MEM_ALLOW_CROSS_REPO === 'true';
+  derivedScope ??= pinned
+    ? Promise.resolve(undefined)
+    : deriveRepoScopeFromDirectory(process.cwd());
+  const scope: ScopeResolution = resolveScope(process.env, (await derivedScope)?.id);
+  if (scope.mode === 'none' && !reportedNoScope) {
+    reportedNoScope = true;
+    console.error(`[ghcp-mem-mcp] ${scope.notice}`);
+  }
+  return {
+    reader: readerFromEnv(process.env.GHCP_MEM_AGENT_ID),
+    mode: scope.mode,
+    repoScope: scope.repoScope,
+    policy: await loadOrgPolicy(),
+    notice: scope.notice,
+  };
+}
+
+/**
+ * Run `work` under the store's shared lock (see storeFile.ts), so MCP processes and
+ * the VS Code mirror take turns instead of overwriting each other's changes.
+ */
+function withStoreLock<T>(work: () => Promise<T>): Promise<T> {
+  return withFileLock(storePath(), work);
+}
+
+/** Reload the store without the cache, so a write never builds on a stale copy. */
+async function loadFreshDatabase(): Promise<StoredDatabase> {
+  dbCache = undefined;
+  return loadDatabase();
+}
+
+const WRITE_TOOLS = new Set([
+  'ghcpMem_store',
+  'ghcpMem_delete',
+  'ghcpMem_set_lifecycle',
+  'ghcpMem_record_outcome',
+]);
+
+/**
+ * Resolve a session the caller may write. Unauthorized and absent ids fail the
+ * same way, and the organization write policy applies to the target's scope.
+ */
+function requireWritableSession(
+  db: StoredDatabase,
+  context: ReadContext,
+  id: unknown,
+): StoredSession {
+  const wanted = String(id ?? '').trim();
+  const target = resolveAccessibleSession(db.sessions, context, wanted);
+  if (!target) throw new Error(`No session matching id "${wanted}"`);
+  assertWriteAllowed(context, target);
+  return target;
+}
+
+/** Commit `db` back to disk through the shared atomic writer. */
 async function saveDatabase(db: StoredDatabase): Promise<void> {
   const p = storePath();
   const dir = join(p, '..');
@@ -1072,9 +1149,7 @@ async function saveDatabase(db: StoredDatabase): Promise<void> {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
-  const tmp = `${p}.${process.pid}.tmp`;
-  await fs.writeFile(tmp, payload, { encoding: 'utf8', mode: 0o600 });
-  await fs.rename(tmp, p);
+  await writeStoreFileAtomic(p, payload);
   // Bust the mtime cache so the next loadDatabase re-reads the file.
   dbCache = undefined;
 }
@@ -1092,9 +1167,15 @@ function textContent(obj: unknown): any {
   };
 }
 
-function sessionDetail(session: StoredSession, scope?: string, commit?: string): unknown {
+function sessionDetail(
+  session: StoredSession,
+  scope?: string,
+  commit?: string,
+  source?: SourceReport,
+): unknown {
   return {
     ...summarizeForMcp(session),
+    source,
     checkpoint: session.checkpoint,
     checkpointValidation: session.checkpoint
       ? scope && commit
@@ -1157,8 +1238,9 @@ async function handleCall(name: string, args: any): Promise<any> {
       await handleTaskTool(name, args, {
         memories: async (task, principal, scope) => {
           const source = await loadDatabase();
-          const { sessions } = authorizedReadView(source, await loadOrgPolicy());
-          return searchSessions(
+          const context = await readContext();
+          const { sessions } = readView(source, context);
+          const matched = searchSessions(
             {
               ...source,
               sessions: sessions.filter(
@@ -1173,25 +1255,39 @@ async function handleCall(name: string, args: any): Promise<any> {
             {},
             10,
           );
+          const verdicts = await sourceReportsFor(matched, context);
+          return matched.map((session) => ({ ...session, source: verdicts.get(session.id) }));
         },
       }),
     );
   }
   validateToolArguments(name, args);
-  const db = structuredClone(await loadDatabase());
-  // Write tools persist `db` back — they must see the UNFILTERED store, or a
-  // scoped read filter would silently delete everything outside the scope.
-  const writeTools = new Set([
-    'ghcpMem_store',
-    'ghcpMem_delete',
-    'ghcpMem_set_lifecycle',
-    'ghcpMem_record_outcome',
-  ]);
-  if (!writeTools.has(name)) {
-    const view = authorizedReadView(db, await loadOrgPolicy());
-    db.sessions = view.sessions;
-    db.lessons = view.lessons;
+  if (WRITE_TOOLS.has(name)) {
+    // Writes take the cross-process lock, reload the store and persist it back, so
+    // they see the UNFILTERED store; each tool authorizes its own target.
+    return withStoreLock(async () => {
+      const writeContext = await readContext();
+      if (writeContext.mode === 'none') throw new Error(writeContext.notice);
+      try {
+        return await runCall(name, args, await loadFreshDatabase(), writeContext);
+      } finally {
+        // A failed save must not leave unsaved changes in the cache.
+        dbCache = undefined;
+      }
+    });
   }
+  const context = await readContext();
+  const store = structuredClone(await loadDatabase());
+  const view = readView(store, context);
+  return runCall(name, args, { ...store, sessions: view.sessions, lessons: view.lessons }, context);
+}
+
+export async function runCall(
+  name: string,
+  args: any,
+  db: StoredDatabase,
+  context: ReadContext,
+): Promise<any> {
   const clamp = (n: any, def: number, max: number) => {
     const v = typeof n === 'number' ? Math.floor(n) : def;
     return Math.max(1, Math.min(max, v));
@@ -1231,17 +1327,26 @@ async function handleCall(name: string, args: any): Promise<any> {
       };
       // Machine-readable relevance states (RET-002): match / weak_match per
       // result, no_match as explicit abstention — never recency filler.
+      const requested = clamp(args?.maxTokens, 1200, 32000);
+      const scopeFields =
+        context.mode === 'none' && context.notice ? { scope_notice: context.notice } : {};
       if (outcome.state === 'no_match' && String(args?.query ?? '').trim()) {
-        return textContent({
-          ...budgetResults([], args?.maxTokens ?? 1200),
+        const noMatch = {
           relevance_state: 'no_match',
           no_confident_match: true,
           ...modeFields,
+          ...scopeFields,
           note:
             outcome.mode === 'hybrid-semantic'
               ? 'No stored memory matches this query lexically or semantically. Do not treat other sessions as relevant; rephrase with project terms, or answer from the code instead.'
               : 'No stored memory matches any term of this query. Do not treat other sessions as relevant; rephrase with project terms, or answer from the code instead.',
-        });
+        };
+        return textContent(
+          fitToBudget([], requested, (kept) => ({
+            ...budgetEnvelope([], kept, requested),
+            ...noMatch,
+          })).response,
+        );
       }
       const receipt = (item: (typeof outcome.items)[number]) => ({
         termCoverage: item.termCoverage,
@@ -1249,6 +1354,10 @@ async function handleCall(name: string, args: any): Promise<any> {
         evidence: item.evidence,
         relevance: item.relevance,
       });
+      const sources = await sourceReportsFor(
+        outcome.items.map((item) => item.session),
+        context,
+      );
       const results = outcome.items.map((item) =>
         args?.detail === 'index'
           ? {
@@ -1258,10 +1367,12 @@ async function handleCall(name: string, args: any): Promise<any> {
               summary: item.session.summary.slice(0, 220),
               keyFiles: item.session.keyFiles.slice(0, 3),
               ...receipt(item),
+              source: sources.get(item.session.id),
             }
           : {
               ...summarizeForMcp(item.session),
               ...receipt(item),
+              source: sources.get(item.session.id),
             },
       );
       const weak = outcome.state === 'weak_match';
@@ -1275,15 +1386,20 @@ async function handleCall(name: string, args: any): Promise<any> {
             }
           : {}),
       };
-      // The token budget covers the WHOLE response, so the top-level envelope
-      // (relevance state, mode/provider reporting, confidence notes) is
-      // reserved out of the budget before results are fitted.
-      const requested = clamp(args?.maxTokens, 1200, 32000);
-      const overhead = estimatedContextTokens(JSON.stringify(envelopeFields, null, 2));
-      return textContent({
-        ...budgetResults(results, Math.max(128, requested - overhead)),
+      // The budget covers the WHOLE serialized response: envelope fields and
+      // receipts are measured together with the results, never reserved as a guess.
+      const { response } = fitToBudget(results, requested, (kept) => ({
+        ...budgetEnvelope(results, kept, requested),
         ...envelopeFields,
-      });
+        ...scopeFields,
+        ...(kept.length === 0 && results.length > 0
+          ? {
+              cannot_fit: true,
+              budget_notice: `${results.length} matching memor${results.length === 1 ? 'y' : 'ies'} withheld: maxTokens ${requested} cannot hold one result. Retry with a larger maxTokens.`,
+            }
+          : {}),
+      }));
+      return textContent(response);
     }
     case 'ghcpMem_recent': {
       const limit = clamp(args?.limit, 5, 25);
@@ -1293,16 +1409,23 @@ async function handleCall(name: string, args: any): Promise<any> {
         const needle = String(args.workspaceName).toLowerCase();
         recent = recent.filter((s) => s.workspaceName?.toLowerCase().includes(needle));
       }
+      const shown = recent.slice(0, limit);
+      const sources = await sourceReportsFor(shown, context);
       return textContent({
-        count: recent.slice(0, limit).length,
-        results: recent.slice(0, limit).map(summarizeForMcp),
+        count: shown.length,
+        results: shown.map((s) => ({ ...summarizeForMcp(s), source: sources.get(s.id) })),
       });
     }
     case 'ghcpMem_timeline': {
       const days = clamp(args?.days, 7, 365);
       const limit = clamp(args?.limit, 10, 50);
       const hits = timelineSessions(db, days, limit);
-      return textContent({ count: hits.length, days, results: hits.map(summarizeForMcp) });
+      const sources = await sourceReportsFor(hits, context);
+      return textContent({
+        count: hits.length,
+        days,
+        results: hits.map((s) => ({ ...summarizeForMcp(s), source: sources.get(s.id) })),
+      });
     }
     case 'ghcpMem_get': {
       const batch = Array.isArray(args?.ids);
@@ -1310,7 +1433,7 @@ async function handleCall(name: string, args: any): Promise<any> {
       const ids: string[] = batch ? args.ids : [args.id];
       if (!ids.length || ids.length > 25 || ids.some((id) => typeof id !== 'string' || !id.trim()))
         throw new Error('Provide one id or up to 25 nonempty ids');
-      const results: unknown[] = [];
+      const found: StoredSession[] = [];
       for (const id of new Set(ids)) {
         const exact = db.sessions.find((session) => session.id === id);
         const matches = exact
@@ -1318,12 +1441,22 @@ async function handleCall(name: string, args: any): Promise<any> {
           : db.sessions.filter((session) => session.id.startsWith(id));
         if (matches.length > 1) throw new Error('Ambiguous session id; use a full id');
         if (!matches[0]) return textContent({ error: `No session matching id "${id}"` });
-        results.push(sessionDetail(matches[0], args.repoScope, args.commit));
+        found.push(matches[0]);
       }
+      const sources = await sourceReportsFor(found, context);
+      const results: unknown[] = found.map((session) =>
+        sessionDetail(session, args.repoScope, args.commit, sources.get(session.id)),
+      );
+      const budgeted = budgetResults(results, args.maxTokens ?? 2400);
+      if (!(batch || args.maxTokens !== undefined)) return textContent(results[0]);
       return textContent(
-        batch || args.maxTokens !== undefined
-          ? budgetResults(results, args.maxTokens ?? 2400)
-          : results[0],
+        budgeted.count === 0 && results.length > 0
+          ? {
+              ...budgeted,
+              cannot_fit: true,
+              budget_notice: `${results.length} requested memor${results.length === 1 ? 'y' : 'ies'} withheld: maxTokens ${args.maxTokens ?? 2400} cannot hold one result. Retry with a larger maxTokens.`,
+            }
+          : budgeted,
       );
     }
     case 'ghcpMem_store': {
@@ -1338,17 +1471,12 @@ async function handleCall(name: string, args: any): Promise<any> {
       const stamp = normalizeScopeStamp({ scopeLevel: args.scopeLevel, author: agentAuthor });
       if (args.lifecycle !== undefined && !isLifecycleState(args.lifecycle))
         throw new Error(`lifecycle must be one of ${LIFECYCLE_STATES.join(', ')}`);
-      const orgPolicy = await loadOrgPolicy();
-      const policyDecision = evaluateWrite(orgPolicy, stamp);
+      const policyDecision = evaluateWrite(context.policy, stamp);
       if (!policyDecision.allowed)
         throw new Error(`Organization memory policy denied the write: ${policyDecision.reason}`);
       const checkpoint =
         args.checkpoint === undefined ? undefined : createCheckpoint(args.checkpoint, now);
-      if (
-        checkpoint &&
-        process.env.GHCP_MEM_REPO_SCOPE &&
-        checkpoint.repoScope !== process.env.GHCP_MEM_REPO_SCOPE
-      )
+      if (checkpoint && context.repoScope && checkpoint.repoScope !== context.repoScope)
         throw new Error('Checkpoint repository does not match the configured scope');
       // Redact every user-supplied string BEFORE construction (v1.10.2). Previously
       // the MCP path bypassed redact() entirely, so any external client handing
@@ -1366,7 +1494,7 @@ async function handleCall(name: string, args: any): Promise<any> {
       });
       const session: StoredSession = {
         checkpoint,
-        repoScope: checkpoint?.repoScope ?? process.env.GHCP_MEM_REPO_SCOPE,
+        repoScope: checkpoint?.repoScope ?? context.repoScope,
         id: randomUUID(),
         workspaceId: checkpoint?.repoScope ?? 'mcp',
         workspaceName: checkpoint?.repoScope ?? 'mcp-client',
@@ -1384,7 +1512,7 @@ async function handleCall(name: string, args: any): Promise<any> {
         ...(stamp.scopeLevel ? { scopeLevel: stamp.scopeLevel } : {}),
         ...(stamp.author ? { author: stamp.author } : {}),
         ...(args.lifecycle !== undefined
-          ? { lifecycle: args.lifecycle as StoredSession['lifecycle'] }
+          ? { lifecycle: args.lifecycle as StoredSession['lifecycle'], lifecycleAt: Date.now() }
           : {}),
       };
       // Use the outer `db` reference loaded at the top of handleCall — the prior
@@ -1398,24 +1526,15 @@ async function handleCall(name: string, args: any): Promise<any> {
       if (!MCP_WRITE_ENABLED) throw new Error('MCP write tools are disabled by policy');
       const delId = typeof args?.id === 'string' ? args.id.trim() : '';
       if (!delId) throw new Error('A nonempty session id is required');
-      const exact = db.sessions.find((session) => session.id === delId);
-      const matches = exact
-        ? [exact]
-        : db.sessions.filter((session) => session.id.startsWith(delId));
-      if (matches.length > 1) throw new Error('Ambiguous session id; use a full id');
-      if (
-        matches[0] &&
-        process.env.GHCP_MEM_REPO_SCOPE &&
-        matches[0].repoScope !== process.env.GHCP_MEM_REPO_SCOPE &&
-        matches[0].workspaceId !== process.env.GHCP_MEM_REPO_SCOPE
-      )
-        throw new Error('Session is outside configured repository scope');
-      const deleted = matches.length;
-      if (matches[0]) {
-        db.sessions = db.sessions.filter((session) => session.id !== matches[0].id);
-        await saveDatabase(db);
-      }
-      return textContent({ deleted, id: delId });
+      // Unauthorized and absent ids both report deleted: 0, so existence is not disclosed.
+      const target = resolveAccessibleSession(db.sessions, context, delId);
+      if (!target) return textContent({ deleted: 0, id: delId });
+      assertWriteAllowed(context, target);
+      recordTombstones(db, [target.id]);
+      db.sessions = db.sessions.filter((session) => session.id !== target.id);
+      db.lessons = reconcileLessonSources(db.lessons ?? [], db.sessions).lessons;
+      await saveDatabase(db);
+      return textContent({ deleted: 1, id: delId });
     }
 
     // ── Phase 7: parity tools ─────────────────────────────────────────────
@@ -1601,14 +1720,30 @@ async function handleCall(name: string, args: any): Promise<any> {
       const query = String(args.query ?? '').trim();
       const limit = clamp(args?.maxSessions, 8, 25);
       const hits = searchSessions(db, query, {}, limit);
-      const compiled = compileContext({
-        query,
-        budgetTokens: args?.maxTokens ?? 2400,
-        branch: typeof args?.branch === 'string' ? args.branch : undefined,
-        lessons: rankLessons(db.lessons ?? []),
-        sessions: hits,
-      });
-      return textContent(compiled);
+      const sources = await sourceReportsFor(hits, context);
+      const requested: number = args?.maxTokens ?? 2400;
+      // The budget covers the whole serialized response, not only the context block:
+      // shrink the compiler budget by the measured overage until the response fits.
+      let budget = requested;
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const compiled = withSourceVerdicts(
+          compileContext({
+            query,
+            budgetTokens: budget,
+            branch: typeof args?.branch === 'string' ? args.branch : undefined,
+            lessons: rankLessons(db.lessons ?? []),
+            sessions: hits,
+          }),
+          sources,
+        );
+        const size = estimatedContextTokens(JSON.stringify(compiled, null, 2));
+        if (size <= requested) return textContent(compiled);
+        if (budget <= 128) break;
+        budget = Math.max(128, budget - (size - requested));
+      }
+      throw new Error(
+        `maxTokens ${requested} cannot fit the mandatory rules and response envelope`,
+      );
     }
     case 'ghcpMem_knowledge_graph': {
       const graph = buildKnowledgeGraph(db.sessions);
@@ -1641,14 +1776,14 @@ async function handleCall(name: string, args: any): Promise<any> {
     }
     case 'ghcpMem_set_lifecycle': {
       if (!MCP_WRITE_ENABLED) throw new Error('MCP write tools are disabled by policy');
-      const target = findUniqueSession(db, String(args.id ?? ''));
+      const target = requireWritableSession(db, context, args.id);
       transitionLifecycle(target, args.lifecycle as StoredSession['lifecycle'] & string);
       await saveDatabase(db);
       return textContent({ id: target.id, lifecycle: target.lifecycle });
     }
     case 'ghcpMem_record_outcome': {
       if (!MCP_WRITE_ENABLED) throw new Error('MCP write tools are disabled by policy');
-      const target = findUniqueSession(db, String(args.id ?? ''));
+      const target = requireWritableSession(db, context, args.id);
       const outcome = recordOutcome(target, {
         status: args.status,
         decisionIndex: args.decisionIndex,
@@ -1662,17 +1797,6 @@ async function handleCall(name: string, args: any): Promise<any> {
     default:
       throw new Error(`Unknown tool: ${name}`);
   }
-}
-
-/** Resolve a session by exact id or unique prefix; throws on ambiguity/miss. */
-function findUniqueSession(db: StoredDatabase, id: string): StoredSession {
-  const trimmed = id.trim();
-  if (!trimmed) throw new Error('A nonempty session id is required');
-  const exact = db.sessions.find((session) => session.id === trimmed);
-  const matches = exact ? [exact] : db.sessions.filter((session) => session.id.startsWith(trimmed));
-  if (matches.length > 1) throw new Error('Ambiguous session id; use a full id');
-  if (!matches[0]) throw new Error(`No session matching id "${trimmed}"`);
-  return matches[0];
 }
 
 /** Compact snippet shape for MCP responses. */
@@ -1728,7 +1852,7 @@ export const RESOURCES = [
 ] as const;
 
 async function readResource(uri: string): Promise<string> {
-  const { sessions, lessons } = authorizedReadView(await loadDatabase(), await loadOrgPolicy());
+  const { sessions, lessons } = readView(await loadDatabase(), await readContext());
   switch (uri) {
     case 'memory://repo/decisions': {
       const lines = ['# Remembered decisions', ''];

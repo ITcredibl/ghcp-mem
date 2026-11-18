@@ -365,6 +365,8 @@ export interface CompressedSession {
    * transition rules and branch-validity semantics.
    */
   lifecycle?: MemoryLifecycle;
+  /** Epoch ms when `lifecycle` was last set. Writers resolve conflicting lifecycle values by this stamp. */
+  lifecycleAt?: number;
   /** Governance scope of this memory (v1.20.0). Unset = repository. */
   scopeLevel?: MemoryScopeLevel;
   /**
@@ -385,6 +387,12 @@ export interface CompressedSession {
   origin?: 'team';
 }
 
+/** A removed session id. See {@link ContextDatabase.tombstones}. */
+export interface SessionTombstone {
+  id: string;
+  deletedAt: number;
+}
+
 export interface ContextDatabase {
   version: number;
   sessions: CompressedSession[];
@@ -397,6 +405,11 @@ export interface ContextDatabase {
    * prevents re-runs from destroying genuinely local post-migration feedback.
    */
   trustMigrationV?: number;
+  /**
+   * Deletions every writer must honour (see storeMerge.ts). A tombstoned id is
+   * removed wherever it appears, so a stale copy cannot bring it back.
+   */
+  tombstones?: SessionTombstone[];
   /** Optional free-form observations seeded from CI/CD pipelines. */
   observations?: Array<{
     id: string;
@@ -466,7 +479,17 @@ export interface PluginConfig {
   localEmbeddings: boolean;
   excludeGlobs: string[];
   autoInjectStartupContext: boolean;
+  /** Also write CLAUDE.md and .cursor/rules; only applies while autoInjectStartupContext is on. */
+  crossEditorContextFiles: boolean;
+  /** Let the registered MCP server read across repositories; off pins it to this workspace. */
+  mcpCrossRepoRecall: boolean;
   startupContextSessionCount: number;
+  /**
+   * Which prior sessions the startup block shows: only those that share a term with
+   * the current task (default), the most recent ones, or none. Rules and lessons
+   * are unaffected.
+   */
+  startupEpisodicMode: 'relevant' | 'recent' | 'off';
   startupContextTokenBudget: number;
   /** Inject team-shared project rules from .github/memory/rules.md into every session. */
   projectRules: boolean;
@@ -488,6 +511,10 @@ export interface PluginConfig {
   githubCompatibleMode: boolean;
   /** Lock down capture and export to a redacted-only, read-mostly enterprise posture. */
   enterpriseMode: boolean;
+  /** Enterprise approval to send captured text to a language model (see modelEgressAllowed). */
+  allowModelEgress: boolean;
+  /** Enterprise approval to export OpenTelemetry metadata (see telemetryExportAllowed). */
+  allowTelemetryExport: boolean;
   /** Persist raw code snippets in captured edits. Disabled in enterprise mode. */
   captureCodeSnippets: boolean;
   /** Allow the extension-side MCP tools that mutate or export memory. */
@@ -599,7 +626,11 @@ export function getConfig(): PluginConfig {
   return {
     enabled: cfg.get('enabled', true),
     compressionIntervalMinutes: cfg.get('compressionIntervalMinutes', 15),
-    compressionMode: cfg.get<string>('compressionMode', 'auto') === 'local' ? 'local' : 'auto',
+    compressionMode: resolveCompressionMode(
+      cfg.get<string>('compressionMode', 'auto'),
+      cfg.get('enterpriseMode', false),
+      cfg.get('allowModelEgress', false),
+    ),
     compressionModelFamily: cfg.get('compressionModelFamily', ''),
     maxStoredSessions: cfg.get('maxStoredSessions', 50),
     maxStoreSizeMB: cfg.get('maxStoreSizeMB', 25),
@@ -619,7 +650,10 @@ export function getConfig(): PluginConfig {
     localEmbeddings: cfg.get('localEmbeddings', true),
     excludeGlobs: cfg.get('excludeGlobs', []),
     autoInjectStartupContext: cfg.get('autoInjectStartupContext', true),
+    crossEditorContextFiles: cfg.get('crossEditorContextFiles', true),
+    mcpCrossRepoRecall: cfg.get('mcpCrossRepoRecall', false),
     startupContextSessionCount: clampNum(cfg.get('startupContextSessionCount', 3), 1, 20, 3),
+    startupEpisodicMode: normalizeEpisodicMode(cfg.get<string>('startupEpisodicMode', 'relevant')),
     startupContextTokenBudget: clampNum(
       cfg.get('startupContextTokenBudget', 1800),
       512,
@@ -636,6 +670,8 @@ export function getConfig(): PluginConfig {
     freshnessFloor: clampNum(cfg.get('freshnessFloor', 0.25), 0, 1, 0.25),
     githubCompatibleMode,
     enterpriseMode: cfg.get('enterpriseMode', false),
+    allowModelEgress: cfg.get('allowModelEgress', false),
+    allowTelemetryExport: cfg.get('allowTelemetryExport', false),
     captureCodeSnippets: cfg.get('captureCodeSnippets', true) && !cfg.get('enterpriseMode', false),
     // Default `false` (v1.6.1+): MCP is read-only out of the box. Write tools
     // (memory-store/delete/correct/retract/supersede) require opt-in. This is
@@ -664,7 +700,12 @@ export function getConfig(): PluginConfig {
     qualityPersistFloor: clampNum(cfg.get('qualityPersistFloor', 0), 0, 1, 0),
     storageEncryption: normalizeStorageEncryption(cfg.get<string>('storageEncryption', 'off')),
     otel: {
-      enabled: cfg.get('otel.enabled', false),
+      enabled:
+        cfg.get('otel.enabled', false) &&
+        telemetryExportAllowed(
+          cfg.get('enterpriseMode', false),
+          cfg.get('allowTelemetryExport', false),
+        ),
       endpoint: (normalizeOptionalString(cfg.get<string>('otel.endpoint', '')) ?? '').replace(
         /\/+$/,
         '',
@@ -701,6 +742,39 @@ export function resolveCaptureTerminalMode(
   if (raw === false) return 'off';
   if (raw === 'off' || raw === 'metadata-only' || raw === 'full') return raw;
   return 'metadata-only';
+}
+
+/**
+ * Sending captured text to a language model is allowed outside enterprise mode, and
+ * inside it only with the explicit approval setting.
+ */
+export function modelEgressAllowed(enterpriseMode: boolean, allowModelEgress: boolean): boolean {
+  return !enterpriseMode || allowModelEgress;
+}
+
+/**
+ * OpenTelemetry export sends token counts and operation names off the machine, so enterprise
+ * mode keeps it off unless the administrator approves it, the same way as model egress.
+ */
+export function telemetryExportAllowed(
+  enterpriseMode: boolean,
+  allowTelemetryExport: boolean,
+): boolean {
+  return !enterpriseMode || allowTelemetryExport;
+}
+
+/** Model compression sends captured text to a model, so it stays local unless egress is allowed. */
+export function resolveCompressionMode(
+  raw: string,
+  enterpriseMode: boolean,
+  allowModelEgress: boolean,
+): 'auto' | 'local' {
+  if (raw === 'local') return 'local';
+  return modelEgressAllowed(enterpriseMode, allowModelEgress) ? 'auto' : 'local';
+}
+
+function normalizeEpisodicMode(raw: string): 'relevant' | 'recent' | 'off' {
+  return raw === 'recent' || raw === 'off' ? raw : 'relevant';
 }
 
 function normalizeStorageEncryption(raw: unknown): 'off' | 'os-keychain' | 'passphrase' {

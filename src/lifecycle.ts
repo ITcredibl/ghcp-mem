@@ -76,6 +76,7 @@ export function canTransition(from: MemoryLifecycle | undefined, to: MemoryLifec
 export function transitionLifecycle(
   session: CompressedSession,
   to: MemoryLifecycle,
+  now = Date.now(),
 ): CompressedSession {
   if (!canTransition(session.lifecycle, to)) {
     throw new Error(
@@ -83,6 +84,7 @@ export function transitionLifecycle(
     );
   }
   session.lifecycle = to;
+  session.lifecycleAt = now;
   return session;
 }
 

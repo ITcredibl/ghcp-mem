@@ -7,10 +7,14 @@ import assert from 'node:assert/strict';
 
 import { classifyRequest, extractMentionedPaths, estimateAttachTokens, recommend } from '../router';
 import { TOOLS } from '../mcpServer';
-import { InMemoryMemento } from './__mocks__/vscode';
+import { InMemoryMemento, setGhcpMemSettings } from './__mocks__/vscode';
 import { ContextStore } from '../contextStore';
 import { ContextProvider } from '../contextProvider';
 import { CompressedSession, computeContentHash } from '../types';
+
+// These tests check how session cards are formatted, so prior sessions are injected
+// as in the recent mode. Relevance selection is covered by startupRelevance.test.ts.
+setGhcpMemSettings({ startupEpisodicMode: 'recent' });
 
 function makeSession(overrides: Partial<CompressedSession> = {}): CompressedSession {
   const summary = overrides.summary ?? 's';
@@ -179,7 +183,7 @@ test('buildStartupContext — emits a routing primer that teaches MCP-first beha
     .then(() => {
       const provider = new ContextProvider(store);
       const md = provider.buildStartupContext();
-      assert.match(md, /How to gather context cheaply/, 'primer header missing');
+      assert.match(md, /How to find project context/, 'primer header missing');
       assert.match(md, /@mem \/entity/, 'primer must teach the /entity command');
       assert.match(md, /@mem \/search/, 'primer must teach the /search command');
       assert.match(md, /@mem \/route/, 'primer must teach the /route command');
@@ -204,7 +208,7 @@ test('buildStartupContextParts — stable prefix is byte-identical as sessions c
 
   const first = provider.buildStartupContextParts();
   assert.ok(first.stablePrefix.length > 0, 'stable prefix should be non-empty with a session');
-  assert.match(first.stablePrefix, /How to gather context cheaply/);
+  assert.match(first.stablePrefix, /How to find project context/);
   assert.match(first.stablePrefix, /<<< BEGIN UNTRUSTED MEMORY CONTENT >>>/);
   // The volatile suffix carries the episodic card + closing fence, not the primer.
   assert.match(first.volatileSuffix, /first session/);

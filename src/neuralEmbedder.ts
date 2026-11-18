@@ -33,6 +33,7 @@ import { createRequire } from 'node:module';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
+import { pathToFileURL } from 'node:url';
 
 const MAX_TOKENS = 256;
 
@@ -447,7 +448,12 @@ export class NeuralEmbedder {
     const req = createRequire(path.join(distDir, 'ort.node.min.js'));
     const ort = req(path.join(distDir, 'ort.node.min.js'));
     ort.env.wasm.numThreads = 1; // plain WASM — no workers/SharedArrayBuffer
-    ort.env.wasm.wasmPaths = distDir + path.sep;
+    // The runtime loads its WASM glue with a dynamic import, which Node's ESM loader
+    // only accepts as a URL. A bare Windows path (C:\...) parses as a URL with scheme
+    // "c:", so the glue is passed as a file:// URL; the .wasm binary resolves beside it.
+    ort.env.wasm.wasmPaths = {
+      mjs: pathToFileURL(path.join(distDir, 'ort-wasm-simd-threaded.mjs')).href,
+    };
     self.session = await ort.InferenceSession.create(path.join(dir, 'model_quantized.onnx'), {
       executionProviders: ['wasm'],
     });

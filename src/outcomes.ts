@@ -17,7 +17,7 @@ import { CompressedSession, MemoryOutcome } from './types';
 export const OUTCOME_STATUSES = ['improved', 'regressed', 'neutral', 'unknown'] as const;
 export type OutcomeStatus = (typeof OUTCOME_STATUSES)[number];
 
-const MAX_OUTCOMES_PER_SESSION = 20;
+export const MAX_OUTCOMES_PER_SESSION = 20;
 const MAX_OBSERVATIONS = 10;
 const MAX_OBSERVATION_CHARS = 300;
 

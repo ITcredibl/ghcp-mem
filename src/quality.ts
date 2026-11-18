@@ -66,6 +66,24 @@ const SIGNALS: Signal[] = [
   },
 ];
 
+/**
+ * Ceiling for captures that carry no content: a single unclassified editor
+ * event with no decisions, problems, key files or outcomes. Without the cap,
+ * the summary, topic and truncation signals alone reach the injection floor.
+ */
+const CONTENT_FREE_CEILING = 0.2;
+
+function isContentFree(session: CompressedSession): boolean {
+  return (
+    session.observationType === 'unknown' &&
+    (session.rawEventCount ?? 0) <= 1 &&
+    (session.decisions?.length ?? 0) === 0 &&
+    (session.problemsSolved?.length ?? 0) === 0 &&
+    (session.keyFiles?.length ?? 0) === 0 &&
+    (session.outcomes?.length ?? 0) === 0
+  );
+}
+
 export function scoreSessionQuality(session: CompressedSession): QualityResult {
   let score = 0;
   const reasons: string[] = [];
@@ -74,6 +92,12 @@ export function scoreSessionQuality(session: CompressedSession): QualityResult {
       score += sig.weight;
       reasons.push(`+${sig.weight} ${sig.label}`);
     }
+  }
+  if (isContentFree(session) && score > CONTENT_FREE_CEILING) {
+    score = CONTENT_FREE_CEILING;
+    reasons.push(
+      `capped at ${CONTENT_FREE_CEILING}: single editor event with no decisions, problems, key files or outcomes`,
+    );
   }
   return { score: Math.min(1, Math.max(0, score)), reasons };
 }

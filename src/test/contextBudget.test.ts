@@ -1,7 +1,27 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { budgetResults, estimatedContextTokens, fitContextBlocks } from '../contextBudget';
+import {
+  budgetResults,
+  estimatedContextTokens,
+  fitContextBlocks,
+  fitToBudget,
+} from '../contextBudget';
+
+test('fitToBudget — the complete response, envelope fields included, stays within the budget', () => {
+  const items = ['alpha '.repeat(40), 'beta', 'gamma'];
+  for (const maxTokens of [128, 200, 400]) {
+    const { response } = fitToBudget(items, maxTokens, (kept) => ({
+      note: 'envelope '.repeat(4),
+      results: kept,
+    }));
+    assert.ok(estimatedContextTokens(JSON.stringify(response, null, 2)) <= maxTokens);
+  }
+  assert.throws(
+    () => fitToBudget(items, 20, (kept) => ({ note: 'envelope '.repeat(10), results: kept })),
+    /below the minimum response size/,
+  );
+});
 
 test('context budget includes envelope and never splits a record', () => {
   const result = budgetResults(

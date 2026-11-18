@@ -54,7 +54,12 @@ function serve(requests: object[], options: ServeOptions): Map<number, any> {
     input: requests.map((request) => JSON.stringify(request)).join('\n') + '\n',
     encoding: 'utf8',
     timeout: 15000,
-    env: { ...process.env, GHCP_MEM_STORE_PATH: file, ...options.env },
+    env: {
+      ...process.env,
+      GHCP_MEM_STORE_PATH: file,
+      GHCP_MEM_ALLOW_CROSS_REPO: 'true',
+      ...options.env,
+    },
   });
   assert.equal(child.status, 0, child.stderr);
   const responses = new Map<number, any>();

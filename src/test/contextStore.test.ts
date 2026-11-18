@@ -218,6 +218,38 @@ test('ContextStore — getStartupCandidates prefers sessions with decisions over
   assert.match(picks[0].summary, /decisions/);
 });
 
+test('ContextStore — delegated reads (startup brief, visibleIds) never carry agent-private memories', async () => {
+  const store = new ContextStore(new InMemoryMemento() as any);
+  const sharedId = '44444444-4444-4444-8444-444444444444';
+  const privateId = '55555555-5555-4555-8555-555555555555';
+  await store.addSession(makeSession({ id: sharedId, summary: 'shared authentication rule' }));
+  await store.addSession({
+    ...makeSession({ id: privateId, summary: 'private authentication notes' }),
+    scopeLevel: 'agent' as const,
+    author: 'agent:other',
+  });
+
+  assert.deepEqual(
+    store.getStartupCandidates(10).map((s) => s.id),
+    [sharedId],
+  );
+  assert.deepEqual(
+    store.delegatedView().sessions.map((s) => s.id),
+    [sharedId],
+  );
+  assert.deepEqual(
+    (
+      await store.searchWithEmbedding('authentication', { visibleIds: new Set([sharedId]) }, 10)
+    ).map((s) => s.id),
+    [sharedId],
+  );
+  assert.equal((await store.searchWithEmbedding('authentication', {}, 10)).length, 2);
+
+  store.setOrgPolicyError('malformed policy');
+  assert.deepEqual(store.getStartupCandidates(10), []);
+  assert.deepEqual(store.delegatedView(), { sessions: [], lessons: [] });
+});
+
 test('ContextStore — getStartupCandidates lets a pinned older session beat a recent unknown-type one', async () => {
   const mem = new InMemoryMemento() as any;
   const store = new ContextStore(mem);
@@ -397,6 +429,50 @@ test('ContextStore — enforceSizeCap evicts oldest until under cap', async () =
     // Should have been culled to far fewer than 10.
     assert.ok(store.getAllSessions().length < 10, 'size cap evicted some sessions');
     assert.ok(store.getAllSessions().length >= 1, 'always keeps at least one session');
+  } finally {
+    vscode.workspace.getConfiguration = origGet;
+  }
+});
+
+test('ContextStore — size-cap eviction and clear leave tombstones for the shared store', async () => {
+  const mem = new InMemoryMemento() as any;
+  const vscode = require('./__mocks__/vscode');
+  const origGet = vscode.workspace.getConfiguration;
+  vscode.workspace.getConfiguration = (section?: string) => {
+    const real = origGet.call(vscode.workspace, section);
+    return {
+      get: (k: string, d?: unknown) =>
+        k === 'maxStoreSizeMB' ? 0.001 : real.get ? real.get(k, d) : d,
+    };
+  };
+  try {
+    const store = new ContextStore(mem);
+    const ids: string[] = [];
+    for (let i = 0; i < 10; i++) {
+      const id = `bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbb${i.toString().padStart(4, '0')}`;
+      ids.push(id);
+      await store.addSession(
+        makeSession({
+          id,
+          summary: `tombstone-fixture-${i}-${'y'.repeat(400)}`,
+          startTime: Date.now() - (10 - i) * 1000,
+          endTime: Date.now() - (10 - i) * 1000 + 50,
+        }),
+      );
+    }
+    const live = new Set(store.getAllSessions().map((s) => s.id));
+    const evicted = ids.filter((id) => !live.has(id));
+    assert.ok(evicted.length > 0, 'the cap evicted at least one session');
+    assert.deepEqual(
+      store
+        .getTombstones()
+        .map((t) => t.id)
+        .sort(),
+      evicted.sort(),
+    );
+
+    await store.clear();
+    assert.deepEqual(new Set(store.getTombstones().map((t) => t.id)), new Set(ids));
   } finally {
     vscode.workspace.getConfiguration = origGet;
   }

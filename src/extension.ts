@@ -1,6 +1,5 @@
 import * as vscode from 'vscode';
 import * as crypto from 'crypto';
-import * as os from 'os';
 import * as path from 'path';
 import * as fsSync from 'fs';
 import { SessionCapture } from './sessionCapture';
@@ -34,7 +33,11 @@ import {
   AzureContextMeta,
   SessionEvent,
   MemoryLifecycle,
+  modelEgressAllowed,
 } from './types';
+import { TaskDescriptor } from './startupRelevance';
+import { externalMcpClientConfig } from './mcpClientConfig';
+import { probeMcpServer } from './mcpProbe';
 import { scoreSessionQuality } from './quality';
 import { runJanitor, runIdleConsolidation } from './janitor';
 import { computeHealth, formatHealthMarkdown, fillGlyph } from './health';
@@ -43,7 +46,7 @@ import { AutosaveTrigger } from './autosave';
 import { MemoryTimelinePanel } from './timelinePanel';
 import { SessionCodeLensProvider } from './sessionCodeLens';
 import { refreshPolicyRedactionRules } from './policySource';
-import { getRepoScope } from './repoScope';
+import { getRepoScope, getRepoScopeSync } from './repoScope';
 import {
   buildSessionPreview,
   buildAuditReport,
@@ -74,8 +77,11 @@ import {
   exportClearChunks,
   importBundle,
   importClearChunks,
+  shareableLessons,
   SYNC_DIR,
 } from './teamSync';
+import { readStoreFile, sharedStorePath } from './storeFile';
+import { buildDiagnostics, DiagnosticInputs, formatDiagnostics } from './diagnostics';
 import { evaluateMemoryEffectiveness, formatAgentEvalReport } from './agentEval';
 import { factCheckSweep, formatFactCheckReport } from './factCheck';
 import { parsePolicy, POLICY_FILE } from './orgPolicy';
@@ -163,7 +169,14 @@ export async function activate(context: vscode.ExtensionContext) {
     return;
   }
   storageEncryptionActive = encryption;
-  store = new ContextStore(context.globalState, backupDir, encryption ?? undefined);
+  store = new ContextStore(
+    context.globalState,
+    backupDir,
+    encryption ?? undefined,
+    sharedStorePath(),
+  );
+  // Absorb memory the MCP server, CI seeder or another window wrote while this one was closed.
+  void store.pullExternal();
   compressor = new ContextCompressor();
   capture = new SessionCapture();
   provider = new ContextProvider(store);
@@ -208,9 +221,11 @@ export async function activate(context: vscode.ExtensionContext) {
           store.setOrgPolicy(parsePolicy(rawPolicy));
           log('INFO', `Organization memory policy loaded from ${POLICY_FILE}.`);
         } catch (err) {
-          log('ERROR', `Invalid ${POLICY_FILE}: ${err instanceof Error ? err.message : err}`);
+          const reason = err instanceof Error ? err.message : String(err);
+          store.setOrgPolicyError(reason);
+          log('ERROR', `Invalid ${POLICY_FILE}: ${reason}. Writes and injection are suspended.`);
           vscode.window.showWarningMessage(
-            `GHCP-MEM: ${POLICY_FILE} is invalid and was NOT applied — fix it or remove it.`,
+            `GHCP-MEM: ${POLICY_FILE} is invalid, so memory writes and injection are suspended until it is fixed or removed.`,
           );
         }
       }
@@ -262,10 +277,13 @@ export async function activate(context: vscode.ExtensionContext) {
     const buildDefinition = () => {
       // With encryption on, the headless MCP server needs the key to read the
       // sessions.json envelope. Passed via child-process env only — never
-      // written to any config file on disk.
+      // written to any config file on disk. Unless cross-repository recall is
+      // enabled, the server is pinned to this workspace's repository scope.
       const env: Record<string, string> = storageEncryptionActive
         ? { GHCP_MEM_KEY: storageEncryptionActive.key.toString('hex') }
         : {};
+      if (getConfig().mcpCrossRepoRecall) env.GHCP_MEM_ALLOW_CROSS_REPO = 'true';
+      else env.GHCP_MEM_REPO_SCOPE = getRepoScopeSync().id;
       const StdioDef = (vscode as unknown as Record<string, any>).McpStdioServerDefinition;
       if (typeof StdioDef === 'function') {
         return new StdioDef('GHCP-MEM Session Memory', process.execPath, [mcpBin], env);
@@ -315,7 +333,12 @@ export async function activate(context: vscode.ExtensionContext) {
   // embeddings API when present; otherwise fall back to the dependency-free
   // local lexical embedding so dense hybrid search works by default. The
   // fallback is opt-out via `ghcpMem.localEmbeddings`.
-  getEmbedder()
+  // Enterprise mode keeps text away from the model unless egress is approved. The local
+  // lexical embedder never leaves the machine, so it stays available.
+  (modelEgressAllowed(config.enterpriseMode, config.allowModelEgress)
+    ? getEmbedder()
+    : Promise.resolve(undefined)
+  )
     .then((fn) => {
       if (fn) {
         store.setEmbedder(fn);
@@ -337,6 +360,7 @@ export async function activate(context: vscode.ExtensionContext) {
   // selecting a model for countTokens never prompts for consent (only
   // sendRequest does), and any failure leaves the heuristic in place.
   void (async () => {
+    if (!modelEgressAllowed(config.enterpriseMode, config.allowModelEgress)) return;
     try {
       const models = await vscode.lm.selectChatModels();
       const model = models[0];
@@ -1045,9 +1069,20 @@ export async function activate(context: vscode.ExtensionContext) {
       );
     }),
 
+    vscode.commands.registerCommand('ghcpMem.diagnose', async () => {
+      const channel = vscode.window.createOutputChannel('GHCP-MEM Diagnostics');
+      channel.clear();
+      for (const line of formatDiagnostics(
+        buildDiagnostics(await gatherDiagnostics(context.asAbsolutePath('out/mcpServer.js'))),
+      )) {
+        channel.appendLine(line);
+      }
+      channel.show(true);
+    }),
+
     vscode.commands.registerCommand('ghcpMem.showMcpInfo', async () => {
       const cfg = getConfig();
-      const storePath = path.join(os.homedir(), '.ghcp-mem', 'sessions.json');
+      const storePath = sharedStorePath();
       // Locate the installed mcpServer.js (relative to this extension's out/).
       const extUri = vscode.extensions.getExtension('itcredibl.ghcp-mem')?.extensionUri;
       const mcpJs = extUri
@@ -1066,14 +1101,7 @@ export async function activate(context: vscode.ExtensionContext) {
         '## Cursor / Cline / Windsurf (mcp.json)',
         '',
         '```json',
-        '{',
-        '  "mcpServers": {',
-        '    "ghcp-mem": {',
-        '      "command": "node",',
-        `      "args": ["${mcpJs.replace(/\\/g, '\\\\')}"]`,
-        '    }',
-        '  }',
-        '}',
+        ...externalMcpClientConfig(mcpJs).split('\n'),
         '```',
         '',
         '## GitHub Copilot CLI (/mcp)',
@@ -1081,28 +1109,13 @@ export async function activate(context: vscode.ExtensionContext) {
         'Use `/mcp add` in GitHub Copilot CLI, choose a local/stdio server, and point it at the same Node command shown above.',
         '',
         '```json',
-        '{',
-        '  "mcpServers": {',
-        '    "ghcp-mem": {',
-        '      "type": "stdio",',
-        '      "command": "node",',
-        `      "args": ["${mcpJs.replace(/\\/g, '\\\\')}"]`,
-        '    }',
-        '  }',
-        '}',
+        ...externalMcpClientConfig(mcpJs, { typed: true }).split('\n'),
         '```',
         '',
         '## Claude Desktop (claude_desktop_config.json)',
         '',
         '```json',
-        '{',
-        '  "mcpServers": {',
-        '    "ghcp-mem": {',
-        '      "command": "node",',
-        `      "args": ["${mcpJs.replace(/\\/g, '\\\\')}"]`,
-        '    }',
-        '  }',
-        '}',
+        ...externalMcpClientConfig(mcpJs).split('\n'),
         '```',
         '',
         '## Tools exposed',
@@ -1425,6 +1438,7 @@ export async function activate(context: vscode.ExtensionContext) {
       });
       if (!pick) return;
       session.lifecycle = pick as MemoryLifecycle;
+      session.lifecycleAt = Date.now();
       await store.flush();
       tree.refresh();
       vscode.window.showInformationMessage(`GHCP-MEM: lifecycle → ${pick}.`);
@@ -1479,7 +1493,9 @@ export async function activate(context: vscode.ExtensionContext) {
         vscode.window.showWarningMessage('GHCP-MEM: open a workspace folder to export skills.');
         return;
       }
-      const content = renderSkillsFile(store.getLessons());
+      const content = renderSkillsFile(
+        shareableLessons(store.getLessons(), store.getAllSessions()),
+      );
       const uri = vscode.Uri.joinPath(ws.uri, ...SKILLS_FILE.split('/'));
       await vscode.workspace.fs.createDirectory(vscode.Uri.joinPath(uri, '..'));
       await vscode.workspace.fs.writeFile(uri, Buffer.from(content, 'utf-8'));
@@ -1612,6 +1628,7 @@ export async function activate(context: vscode.ExtensionContext) {
         const result = importBundle(raw, passphrase, {
           sessions: store.getAllSessions(),
           lessons: store.getLessons(),
+          tombstones: store.getTombstones(),
         });
         for (const session of result.added) await store.addSession(session);
         if (result.lessonsAdded.length)
@@ -2679,12 +2696,88 @@ async function recordSuccessAndMaybePromptForRating(): Promise<void> {
   }
 }
 
+/** Collect what the diagnostics report needs. Reads only: nothing is written or sent. */
+async function gatherDiagnostics(mcpServerPath: string): Promise<DiagnosticInputs> {
+  const config = getConfig();
+  const sharedPath = sharedStorePath();
+  const shared = await readStoreFile(sharedPath, storageEncryptionActive?.key).catch(
+    () => undefined,
+  );
+  let backups = 0;
+  try {
+    backups = (await fsSync.promises.readdir(path.join(path.dirname(sharedPath), 'backups')))
+      .length;
+  } catch {
+    /* no backups yet */
+  }
+  const repo = getRepoScopeSync();
+  const lmAny = vscode.lm as unknown as { registerMcpServerDefinitionProvider?: unknown };
+  return {
+    capture: { terminal: config.captureTerminalCommands, codeSnippets: config.captureCodeSnippets },
+    persistence: {
+      sessions: store.getAllSessions().length,
+      lockedOut: store.isEncryptionLockedOut,
+      encryption: storageEncryptionActive?.mode ?? 'off',
+      sharedFile:
+        shared === undefined || shared.status === 'missing'
+          ? 'missing'
+          : shared.status === 'ok'
+            ? 'readable'
+            : 'unreadable',
+      backups,
+      lastPersistedAt: shared?.status === 'ok' ? shared.db.lastUpdated : undefined,
+    },
+    retrieval: {
+      mcpProviderAvailable: typeof lmAny.registerMcpServerDefinitionProvider === 'function',
+      semantic: store.neural
+        ? 'active'
+        : semanticDisabledByEnv()
+          ? 'disabled'
+          : neuralAssetsPresent()
+            ? 'installed-not-loaded'
+            : 'not-installed',
+    },
+    scope: {
+      id: repo.id,
+      label: repo.label,
+      fromGitRemote: repo.fromGitRemote,
+      crossRepoRecall: config.mcpCrossRepoRecall,
+    },
+    policy: { state: store.orgPolicyState },
+    egress: {
+      enterpriseMode: config.enterpriseMode,
+      allowed: modelEgressAllowed(config.enterpriseMode, config.allowModelEgress),
+      telemetry: {
+        requested: vscode.workspace.getConfiguration('ghcpMem').get<boolean>('otel.enabled', false),
+        active: config.otel.enabled,
+      },
+    },
+    mcp: await probeMcpServer({
+      command: process.execPath,
+      args: [mcpServerPath],
+      // Inside VS Code, process.execPath is the editor binary; this runs it as plain Node.
+      env: process.versions.electron ? { ...process.env, ELECTRON_RUN_AS_NODE: '1' } : process.env,
+    }),
+  };
+}
+
+/** The editor's current work: the branch, open files and workspace decide which memories are relevant. */
+function currentTaskDescriptor(): TaskDescriptor {
+  return {
+    branch: store.getCurrentBranch(),
+    workspaceName: vscode.workspace.workspaceFolders?.[0]?.name,
+    openFiles: vscode.window.visibleTextEditors
+      .filter((editor) => editor.document.uri.scheme === 'file')
+      .map((editor) => vscode.workspace.asRelativePath(editor.document.uri, false)),
+  };
+}
+
 async function writeStartupContext(): Promise<void> {
   const ws = vscode.workspace.workspaceFolders?.[0];
   if (!ws) return;
   const dir = vscode.Uri.joinPath(ws.uri, '.github', 'instructions');
   const file = vscode.Uri.joinPath(dir, 'session-memory.instructions.md');
-  const contextText = provider.buildStartupContext();
+  const contextText = provider.buildStartupContext(currentTaskDescriptor());
 
   // If there are no sessions yet, remove any stale file so Copilot doesn't
   // see outdated context from a previous install or workspace.
@@ -2717,7 +2810,7 @@ ${contextText}
     await ensureGitIgnored(ws.uri, '.github/instructions/session-memory.instructions.md');
     log(
       'INFO',
-      `Startup context written: ${provider.buildStartupContext().split('###').length - 1} session(s) injected.`,
+      `Startup context written: ${contextText.split('###').length - 1} session(s) injected.`,
     );
   } catch (err) {
     log(
@@ -2729,7 +2822,10 @@ ${contextText}
 
 /** Write session context into CLAUDE.md and .cursor/rules for cross-editor continuity. */
 async function writeCrossEditorContext(): Promise<void> {
-  const contextText = provider.buildStartupContext();
+  // Disabling the setting passes empty context, which strips any managed block already written.
+  const contextText = getConfig().crossEditorContextFiles
+    ? provider.buildStartupContext(currentTaskDescriptor())
+    : '';
   const ws = vscode.workspace.workspaceFolders?.[0];
   if (!ws) return;
 

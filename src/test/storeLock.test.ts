@@ -71,6 +71,39 @@ test('temp files from a crashed commit are swept, recent ones are kept', async (
   assert.equal(existsSync(recent), true);
 });
 
+test('a holder whose lock was broken and taken over cannot commit over the new writer', async (context) => {
+  const { store } = scratchStore(context);
+  const lock = `${store}.lock`;
+  const takenOver = JSON.stringify({ version: 2, lastUpdated: 2, sessions: [] });
+  await writeStoreFileAtomic(store, takenOver);
+  await assert.rejects(
+    withFileLock(store, async () => {
+      // Simulate a stall past staleMs: a waiting writer broke this lock and
+      // acquired its own. The stalled holder's commit must abort, not clobber.
+      writeFileSync(lock, '4242:takeover');
+      await writeStoreFileAtomic(store, '{"version":2,"lastUpdated":9,"sessions":[]}');
+    }),
+    /lock was lost/i,
+  );
+  const read = await readStoreFile(store);
+  assert.ok(read.status === 'ok');
+  assert.equal(read.raw, takenOver, 'the stalled holder overwrote the takeover writer');
+});
+
+test('a commit inside a held lock succeeds, and one outside any lock stays unguarded', async (context) => {
+  const { store } = scratchStore(context);
+  const underLock = JSON.stringify({ version: 2, lastUpdated: 1, sessions: [] });
+  await withFileLock(store, async () => {
+    await writeStoreFileAtomic(store, underLock);
+  });
+  const afterLock = JSON.stringify({ version: 2, lastUpdated: 2, sessions: [] });
+  // Tools and tests write without the lock; ownership is only checked while held.
+  await writeStoreFileAtomic(store, afterLock);
+  const read = await readStoreFile(store);
+  assert.ok(read.status === 'ok');
+  assert.equal(read.raw, afterLock);
+});
+
 test('an interrupted commit leaves the last committed snapshot readable', async (context) => {
   const { directory, store } = scratchStore(context);
   const committed = JSON.stringify({ version: 2, lastUpdated: 1, sessions: [] });

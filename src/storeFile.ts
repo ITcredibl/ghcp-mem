@@ -10,7 +10,7 @@
 import { createHash, randomUUID } from 'crypto';
 import { promises as fs } from 'fs';
 import { homedir } from 'os';
-import { basename, dirname, join } from 'path';
+import { basename, dirname, join, resolve } from 'path';
 import type { ContextDatabase } from './types';
 import { deserializeDb } from './storageCrypto';
 
@@ -32,6 +32,14 @@ export interface LockOptions {
 
 /** A writer that loses the lock race gets one of these from `open(..., 'wx')`. */
 const LOCK_CONTENTION = new Set(['EEXIST', 'EPERM', 'EBUSY']);
+
+/**
+ * Lock this process currently holds, by resolved store path. Lets the commit
+ * verify ownership right before the rename: a holder whose event loop stalled
+ * past LOCK_STALE_MS (laptop sleep, debugger pause) has had its lock broken and
+ * must not overwrite the writer that took over (T27 in the threat model).
+ */
+const ACTIVE_LOCKS = new Map<string, { lockPath: string; token: string }>();
 
 export function sharedStorePath(): string {
   return join(homedir(), '.ghcp-mem', 'sessions.json');
@@ -73,10 +81,12 @@ export async function withFileLock<T>(
     void fs.utimes(lockPath, now, now).catch(() => undefined);
   }, options.heartbeatMs ?? LOCK_HEARTBEAT_MS);
   heartbeat.unref();
+  ACTIVE_LOCKS.set(resolve(storePath), { lockPath, token });
   try {
     await sweepAbandonedTemps(storePath, staleMs);
     return await work();
   } finally {
+    ACTIVE_LOCKS.delete(resolve(storePath));
     clearInterval(heartbeat);
     await releaseOwnLock(lockPath, token);
   }
@@ -137,6 +147,13 @@ export async function readStoreFile(storePath: string, key?: Buffer): Promise<St
 /**
  * Commit `payload` atomically: readers see the old file or the new one, never a partial write.
  * The temp file is flushed before the rename, so a crash cannot leave the committed name on an empty file.
+ *
+ * When this process holds the store's lock (`withFileLock`), ownership is re-verified
+ * right before the rename. A holder that stalled past LOCK_STALE_MS has had its lock
+ * broken by a waiting writer — committing anyway would overwrite that writer's merge
+ * with this process's pre-stall view, losing its additions. The commit throws instead;
+ * the caller's next cycle re-reads, re-merges and retries. This shrinks the clobber
+ * window in threat-model entry T27 from the stall duration to the stat-before-rename gap.
  */
 export async function writeStoreFileAtomic(storePath: string, payload: string): Promise<void> {
   await fs.mkdir(dirname(storePath), { recursive: true, mode: 0o700 });
@@ -148,6 +165,14 @@ export async function writeStoreFileAtomic(storePath: string, payload: string): 
       await handle.sync();
     } finally {
       await handle.close();
+    }
+    const held = ACTIVE_LOCKS.get(resolve(storePath));
+    if (held) {
+      const owner = await fs.readFile(held.lockPath, 'utf8').catch(() => undefined);
+      if (owner !== held.token)
+        throw new Error(
+          'Store lock was lost during this write cycle (holder stalled past the staleness limit and another writer took over). Commit aborted to avoid overwriting that writer; re-read and retry.',
+        );
     }
     await fs.rename(tmp, storePath);
   } catch (error) {

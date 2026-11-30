@@ -151,7 +151,7 @@ These are tracked publicly and addressed in upcoming releases:
 
 | Risk | Current state | Targeted in |
 |---|---|---|
-| **R1** Plaintext local store (T9) | Mode 0600 + OS perms by default; optional AES-256-GCM via `ghcpMem.storageEncryption` (default `off`) | Make encryption the default for new installs, with a documented migration — **open** |
+| **R1** Plaintext local store (T9) | Mode 0600 + OS perms by default; optional AES-256-GCM via `ghcpMem.storageEncryption` (default `off`). In enterprise mode, `off` resolves to `os-keychain` (automatic migration) unless the admin sets `ghcpMem.enterpriseAllowPlaintext` — closed for enterprise mode. | Make encryption the default for new personal installs too, with a documented migration — **open** |
 | **R2** Policy URL allow-list (T13) | Any HTTPS URL accepted | Optional domain allow-list + signature verification — **1.6.x** |
 | **R3** Pack import provenance (T18) | Re-redacted but not signed | Optional Sigstore signature verification on pack files — **1.6.x** |
 | **R4** Single mirror shared by the extension and other writers (T22, T23, T27) | Read, merge and write under one owner-checked lock with a heartbeat, with tombstones for deletions | Bound the tombstone history without losing deletions (for example compaction into a signed log), and treat hand edits through the lock tooling — **open** |

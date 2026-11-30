@@ -5,6 +5,7 @@ import {
   globToRegex,
   isPathExcluded,
   isGeneratedMemoryFile,
+  resolveStorageEncryption,
   GENERATED_MEMORY_FILES,
 } from '../types';
 
@@ -108,6 +109,19 @@ test('isPathExcluded — generated memory files are always excluded (v1.18.3)', 
   // Near-misses stay capturable.
   assert.equal(isPathExcluded('docs/CLAUDE.md.bak', []), false);
   assert.equal(isPathExcluded('src/rules.md', []), false);
+});
+
+test('resolveStorageEncryption — enterprise mode encrypts unless the admin opts out', () => {
+  // Enterprise + raw 'off' + no opt-out → OS keychain (threat-model R1).
+  assert.equal(resolveStorageEncryption('off', true, false), 'os-keychain');
+  // Explicit admin opt-out keeps plaintext.
+  assert.equal(resolveStorageEncryption('off', true, true), 'off');
+  // Outside enterprise mode nothing changes.
+  assert.equal(resolveStorageEncryption('off', false, false), 'off');
+  assert.equal(resolveStorageEncryption('off', false, true), 'off');
+  // An explicit mode is never overridden in either direction.
+  assert.equal(resolveStorageEncryption('passphrase', true, false), 'passphrase');
+  assert.equal(resolveStorageEncryption('os-keychain', true, true), 'os-keychain');
 });
 
 test('isGeneratedMemoryFile — matches the integrity checker target list', () => {

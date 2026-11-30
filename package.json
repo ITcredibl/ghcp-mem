@@ -825,7 +825,12 @@
             "AES-256-GCM with a key derived from a passphrase you enter once per VS Code session (scrypt). If you forget the passphrase the store is unrecoverable."
           ],
           "default": "off",
-          "markdownDescription": "Encrypt the memory store at rest (v1.16.0+): the globalState payload, `~/.ghcp-mem/sessions.json`, and rolling backups become AES-256-GCM envelopes. Migration is automatic in both directions. **External MCP clients need `GHCP_MEM_KEY` in their env block once this is on** — run `GHCP-MEM: Show External MCP Client Config` for the snippet. Losing the OS-keychain entry or forgetting the passphrase makes the store unrecoverable (use `GHCP-MEM: Clear All Stored Context` to start fresh)."
+          "markdownDescription": "Encrypt the memory store at rest (v1.16.0+): the globalState payload, `~/.ghcp-mem/sessions.json`, and rolling backups become AES-256-GCM envelopes. Migration is automatic in both directions. **External MCP clients need `GHCP_MEM_KEY` in their env block once this is on** — run `GHCP-MEM: Show External MCP Client Config` for the snippet. Losing the OS-keychain entry or forgetting the passphrase makes the store unrecoverable (use `GHCP-MEM: Clear All Stored Context` to start fresh). When `ghcpMem.enterpriseMode` is on, `off` resolves to `os-keychain` unless `ghcpMem.enterpriseAllowPlaintext` is set."
+        },
+        "ghcpMem.enterpriseAllowPlaintext": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Enterprise opt-out for encryption at rest. With `ghcpMem.enterpriseMode` on, a `storageEncryption` of `off` resolves to `os-keychain` (AES-256-GCM, key in the OS keychain, automatic migration, no prompts). Set this to `true` to keep the store plaintext in enterprise mode anyway. Ignored outside enterprise mode."
         },
         "ghcpMem.qualityPersistFloor": {
           "type": "number",

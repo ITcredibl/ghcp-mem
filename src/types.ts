@@ -698,7 +698,11 @@ export function getConfig(): PluginConfig {
     // to [0,1] regardless of what's in settings.json — a value > 1 would
     // accidentally drop every capture.
     qualityPersistFloor: clampNum(cfg.get('qualityPersistFloor', 0), 0, 1, 0),
-    storageEncryption: normalizeStorageEncryption(cfg.get<string>('storageEncryption', 'off')),
+    storageEncryption: resolveStorageEncryption(
+      normalizeStorageEncryption(cfg.get<string>('storageEncryption', 'off')),
+      cfg.get('enterpriseMode', false),
+      cfg.get('enterpriseAllowPlaintext', false),
+    ),
     otel: {
       enabled:
         cfg.get('otel.enabled', false) &&
@@ -780,6 +784,21 @@ function normalizeEpisodicMode(raw: string): 'relevant' | 'recent' | 'off' {
 function normalizeStorageEncryption(raw: unknown): 'off' | 'os-keychain' | 'passphrase' {
   if (raw === 'os-keychain' || raw === 'passphrase') return raw;
   return 'off';
+}
+
+/**
+ * Enterprise mode encrypts the store at rest unless the admin explicitly
+ * opts out (threat-model item R1). Pure so the policy is testable: raw
+ * setting 'off' under enterprise mode resolves to 'os-keychain' — zero
+ * prompts, key in the OS keychain — and an explicit mode is never changed.
+ */
+export function resolveStorageEncryption(
+  raw: 'off' | 'os-keychain' | 'passphrase',
+  enterpriseMode: boolean,
+  enterpriseAllowPlaintext: boolean,
+): 'off' | 'os-keychain' | 'passphrase' {
+  if (raw === 'off' && enterpriseMode && !enterpriseAllowPlaintext) return 'os-keychain';
+  return raw;
 }
 
 function normalizeCloudContextLevel(raw: unknown): 'full' | 'summary-only' | 'none' {

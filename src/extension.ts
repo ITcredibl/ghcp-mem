@@ -192,6 +192,20 @@ export async function activate(
     return;
   }
   storageEncryptionActive = encryption;
+  // Enterprise mode resolves storageEncryption 'off' to 'os-keychain' (R1).
+  // Tell the admin once which policy did that and where the opt-out lives.
+  const rawEncSetting = vscode.workspace
+    .getConfiguration('ghcpMem')
+    .get('storageEncryption', 'off');
+  if (encryption?.mode === 'os-keychain' && rawEncSetting === 'off') {
+    const noticeKey = 'ghcpMem.enterpriseEncryptionNoticeShown';
+    if (!context.globalState.get<boolean>(noticeKey)) {
+      void context.globalState.update(noticeKey, true);
+      void vscode.window.showInformationMessage(
+        'GHCP-MEM enterprise mode: the memory store is encrypted at rest (AES-256-GCM, OS keychain). To keep it plaintext instead, set ghcpMem.enterpriseAllowPlaintext.',
+      );
+    }
+  }
   store = new ContextStore(
     context.globalState,
     backupDir,

@@ -4,7 +4,7 @@
 
 ### Memory tools for VS Code and Copilot, compared by GHCP-MEM's maintainers
 
-[![v1.24.0](https://img.shields.io/badge/version-1.24.0-7c3aed?style=for-the-badge)](../package.json)
+[![v1.25.0](https://img.shields.io/badge/version-1.25.0-7c3aed?style=for-the-badge)](../package.json)
 [![Scope](https://img.shields.io/badge/scope-VS_Code_+_Copilot-007ACC?style=for-the-badge&logo=visualstudiocode&logoColor=white)](../README.md)
 
 </div>
@@ -52,7 +52,7 @@ The table lists each project's target tools, storage model, retrieval approach, 
 
 As checked on November 3, 2026, [Copilot Memory](https://docs.github.com/en/copilot/concepts/agents/copilot-memory) supports repository facts and personal preferences, including VS Code with a local setting. GHCP-MEM differentiates through local storage, explicit redaction, bounded retrieval, and auditable handoffs. Its `githubCompatibleMode` is a legacy 28-day repo-scoped preset, not a mirror of the current service contract.
 
-| Dimension | **GHCP-MEM v1.24.0** | **GitHub Copilot Memory** (public preview) |
+| Dimension | **GHCP-MEM v1.25.0** | **GitHub Copilot Memory** (public preview) |
 |---|---|---|
 | **Storage location** | 100% local: VS Code `globalState` + atomic mirror to `~/.ghcp-mem/sessions.json` (mode `0600`) | GitHub cloud, repo-scoped |
 | **Where it works** | VS Code, stdio MCP clients; opt-in Copilot/Claude metadata adapters | VS Code (setting/policy dependent), Copilot CLI, cloud agent, code review, Agentic Autofix, GitHub Mobile, Slack and Microsoft Teams (as documented November 3, 2026) |
@@ -97,7 +97,7 @@ These are adjacent, not equivalent:
 <details open>
 <summary><b>Full feature comparison</b></summary>
 
-| Dimension | **GHCP-MEM v1.24.0** | PluresLM | Remember-MCP | Cortex-Memory | Cortex (Claude) | claude-mem v13.x |
+| Dimension | **GHCP-MEM v1.25.0** | PluresLM | Remember-MCP | Cortex-Memory | Cortex (Claude) | claude-mem v13.x |
 |---|---|---|---|---|---|---|
 | No external service / port | ✅ | ❌ (service by default) | ❌ (needs pipx + Python server) | ✅ | ✅ | ❌ (`:37777` worker) |
 | No native deps | ✅ | 🟡 (better-sqlite3 in legacy) | ❌ | ✅ | ❌ (sql-wasm, Nomic) | ❌ (SQLite, Chroma, Bun) |
@@ -191,6 +191,6 @@ Remaining research-level items:
 
 [← Back to README](../README.md) · [Live demo](DEMO.md) · [Report an issue](https://github.com/ITcredibl/ghcp-mem/issues)
 
-<sub>**Comparison for GHCP-MEM v1.24.0** · first-party claims refreshed November 3, 2026; other historical competitor cells require re-verification</sub>
+<sub>**Comparison for GHCP-MEM v1.25.0** · first-party claims refreshed November 3, 2026; other historical competitor cells require re-verification</sub>
 
 </div>

@@ -6,11 +6,12 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [Unreleased]
+## [1.25.0] — 2026-12-01
 
-Shared-store correctness, relevance-driven startup memory, and enterprise model egress. One default changes on purpose; it is listed under Changed.
+Shared-store correctness, relevance-driven startup memory, enterprise encryption by default, an Extension Development Host test suite, and a documentation pass that removes the marketing voice. One default changes on purpose; it is listed under Changed.
 
 ### Changed
+- **The documentation drops its marketing voice.** README, COMPARISON and DEMO were edited against a slop-pattern rule set: the "Context Tax villain" framing, fear-of-choosing-wrong sections, decorative emoji and slogan closers are gone; every measured number, command and output block stayed. Three stale claims the pass surfaced were corrected: the MCP catalog is 27 tools (one list said 14, one line said 6), and DEMO's expected test output was arithmetically impossible.
 - **Enterprise mode encrypts the store at rest by default.** With `ghcpMem.enterpriseMode` on, a `storageEncryption` of `off` resolves to `os-keychain` (AES-256-GCM, key in the OS keychain, automatic migration of an existing plaintext store) unless the admin sets the new `ghcpMem.enterpriseAllowPlaintext`. A one-time notice names the policy and the opt-out; an unavailable keychain keeps the existing fail-closed abort. Closes threat-model item R1 for enterprise mode.
 - **Startup memory is relevance-driven by default.** `ghcpMem.startupEpisodicMode` defaults to `relevant`: a prior session is injected only when it shares a term with the current branch, open files or workspace. Set it to `recent` for the previous behavior. Project rules and consolidated lessons are unchanged.
 - **An invalid committed policy fails closed in the extension.** `.github/memory/policy.json` that does not parse now suspends writes and startup injection, as it already did for MCP reads and writes. Previously the extension ignored it and kept writing.
@@ -57,6 +58,7 @@ Shared-store correctness, relevance-driven startup memory, and enterprise model 
 - The storage format is unchanged. There is no transactional database and no migration; see `docs/STORAGE_DECISION.md`.
 - No live agent runs were executed. The protocol is in `docs/EVALUATION_PROTOCOL.md`, and no coding-outcome claim is made.
 - The Ubuntu CI leg, including the semantic job on Linux, is not verified for this change.
+
 
 ## [1.24.0] — 2026-11-03
 

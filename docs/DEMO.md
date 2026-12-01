@@ -1,6 +1,6 @@
 <div align="center">
 
-# GHCP-MEM v1.24.0 — Live Demo
+# GHCP-MEM v1.25.0 — Live Demo
 
 ### A 6-minute walkthrough that exercises every capability
 
@@ -11,7 +11,7 @@
 </div>
 
 > [!NOTE]
-> **Prereqs:** GHCP-MEM v1.24.0 installed (the locally built VSIX before publication, or Marketplace search **GHCP-MEM** after publication) and VS Code reloaded. Open any workspace. No Azure subscription needed — the Azure steps degrade gracefully if `az` isn't installed or signed in.
+> **Prereqs:** GHCP-MEM v1.25.0 installed (the locally built VSIX before publication, or Marketplace search **GHCP-MEM** after publication) and VS Code reloaded. Open any workspace. No Azure subscription needed — the Azure steps degrade gracefully if `az` isn't installed or signed in.
 
 ---
 
@@ -19,7 +19,7 @@
 
 ```mermaid
 timeline
-    title GHCP-MEM v1.24.0 — 6-minute live demo
+    title GHCP-MEM v1.25.0 — 6-minute live demo
     section 🩺 Health
         0. Sanity check (10s)              : status bar glyph
         1. Seed Azure sessions (15s)       : Seed Azure Demo Sessions
@@ -239,7 +239,7 @@ sequenceDiagram
     participant MCP as 🔌 mcpServer.js
     participant STORE as 🗂️ ~/.ghcp-mem/<br/>sessions.json
     CLI->>MCP: initialize (JSON-RPC, negotiated up to 2026-07-28)
-    MCP-->>CLI: serverInfo { name: ghcp-mem, version: 1.20.0 }
+    MCP-->>CLI: serverInfo { name: ghcp-mem, version: 1.25.0 }
     CLI->>MCP: notifications/initialized
     CLI->>MCP: tools/list
     MCP->>STORE: mtime check (cached)
@@ -379,6 +379,6 @@ The CI pipeline also runs the format check, the release-consistency gate, lint, 
 
 [← Back to README](../README.md) · [Competitive analysis](COMPARISON.md) · [Report an issue](https://github.com/ITcredibl/ghcp-mem/issues)
 
-<sub>**Demo script for GHCP-MEM v1.24.0** · 881 tests · zero native deps · zero ports · CI ubuntu × windows × node 20 · Prettier-gated</sub>
+<sub>**Demo script for GHCP-MEM v1.25.0** · 881 tests · zero native deps · zero ports · CI ubuntu × windows × node 20 · Prettier-gated</sub>
 
 </div>

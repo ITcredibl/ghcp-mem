@@ -1,34 +1,12 @@
-# 🧠 GHCP-MEM
+# GHCP-MEM
 
-### The local, governed context runtime for AI coding agents — one auditable memory that Copilot, Claude, Cursor, Cline and Windsurf all share.
+### The local, governed context runtime for AI coding agents: one auditable memory that Copilot, Claude, Cursor, Cline and Windsurf all share.
 
-> **Every coding agent now has its own memory. None of them share it, none of
-> them govern it, and none of it is yours.** GHCP-MEM is the layer above the
-> vendors: a **local, auditable engineering memory** — seeded from your git
-> history in 30 seconds — that every agent reads over MCP, where every
-> decision is labeled **cited or uncited** (citation is provenance — the
-> captured event exists — never proof the rationale is true; recorded
-> outcomes speak to that) and the engineer, not the model, decides what is
-> retained, disclosed, and trusted.
->
-> And memory is only half of it. v1.20 makes it a **runtime**: tasks
-> checkpoint under one agent and **resume under another**; lifecycle states
-> confine unmerged decisions to their branch, so parallel agents never
-> inherit speculation; recorded **outcomes** tell the next agent which past
-> decisions actually worked; a committed policy file governs which authors
-> may write each memory scope; and a context compiler assembles the best
-> context for your token budget — with receipts for everything it left out.
->
-> No cloud memory backend: stored memory, search, and retrieval stay on your
-> machine — secrets and cloud identifiers redacted before they hit disk,
-> optional AES-256-GCM encryption at rest (and encrypted, git-backed team
-> sync when you want to share). The one remote step is optional session
-> compression, which sends redacted session data to your existing Copilot
-> model under GitHub's terms (a fully local extractive fallback runs when no
-> model is available — see the [threat model](docs/THREAT_MODEL.md) for the
-> exact data flow). Most "what / why / how" questions route to a millisecond
-> local lookup instead of a fresh completion — your token budget goes to
-> shipping, not catching up.
+GHCP-MEM is a local, auditable engineering memory, seeded from your git history in 30 seconds, that every agent reads over MCP. Each decision it stores is labeled cited or uncited. Citation is provenance (the captured event exists), never proof the rationale is true; recorded outcomes speak to that. The engineer, not the model, decides what is retained, disclosed, and trusted.
+
+Since v1.20 it is also a runtime: tasks checkpoint under one agent and resume under another; lifecycle states confine unmerged decisions to their branch, so parallel agents never inherit speculation; recorded outcomes tell the next agent which past decisions worked; a committed policy file governs which authors may write each memory scope; and a context compiler assembles the best context for your token budget, with receipts for everything it left out.
+
+There is no cloud memory backend. Stored memory, search, and retrieval stay on your machine, with secrets and cloud identifiers redacted before they hit disk, optional AES-256-GCM encryption at rest, and encrypted, git-backed team sync when you want to share. The one remote step is optional session compression, which sends redacted session data to your existing Copilot model under GitHub's terms; a fully local extractive fallback runs when no model is available (see the [threat model](docs/THREAT_MODEL.md) for the exact data flow). Most "what / why / how" questions route to a millisecond local lookup instead of a fresh completion.
 
 **Local-first · Vendor-neutral (stdio MCP: 27 tools, resources, prompts) · Governed (policy · lifecycle · outcomes · attribution) · Redaction-first**
 
@@ -61,37 +39,29 @@
 
 ---
 
-## The villain: the Context Tax
+## The problem: context lost between chats
 
-Every new Copilot chat is a fresh amnesia. The Context Tax is what it collects from you, every single day:
+Every new Copilot chat starts with no memory of the last one:
 
-**What it takes from your wallet and your clock**
-- Copilot re-reads files just to figure out *"what is this project?"* — 2,000–10,000 tokens before you've asked a real question.
+- Copilot re-reads files just to figure out *"what is this project?"*, spending 2,000–10,000 tokens before you've asked a real question.
 - You re-explain the same architecture decisions, week after week.
-
-**What it takes from your head**
-- The first ten minutes of every chat feel like onboarding the same intern, again.
-- You start second-guessing AI suggestions because they might come from a memory layer that's hallucinating context you can't verify.
-- You stop trusting the tool — and silently revert to copy-paste prompting.
-
-**Why it's simply wrong**
-- **A tool that forgets your work disrespects your work.** AI should remember what you've already done — and prove what it remembers. A coding assistant without provenance is a coworker with confident amnesia: the worst kind to work with.
+- Suggestions drawn from a memory layer you can't verify are hard to trust, so engineers fall back to copy-paste prompting.
 
 ---
 
 ## Why we built this
 
-We paid the Context Tax every morning too. We know the exact feeling of typing the same architecture explanation for the fourth Monday in a row — and the quiet distrust when a "memory" tool confidently asserted something we couldn't verify. We shopped the market and found tools that wanted ports, sidecars, vector databases, or cloud sync — and not one of them showing receipts for what they claimed to remember.
+We typed the same architecture explanations into fresh chats and distrusted memory tools that asserted things we couldn't verify. The tools we evaluated wanted ports, sidecars, vector databases, or cloud sync, and none showed receipts for what they claimed to remember.
 
-**GHCP-MEM is what we shipped instead.** It's the memory layer we wanted: **local-first, evidence-grounded, self-routing.** Built specifically for VS Code + Copilot, then extended to every MCP-compatible agent (Cursor, Cline, Windsurf, Claude Desktop, Copilot CLI) through one stdio server.
+GHCP-MEM is the memory layer we wanted: local-first, evidence-grounded, self-routing. Built for VS Code + Copilot, then extended to every MCP-compatible agent (Cursor, Cline, Windsurf, Claude Desktop, Copilot CLI) through one stdio server.
 
-**Why it's worth your trust:**
+What you can verify before trusting it:
 
-- **878 tests, zero native dependencies, zero open ports** — `npm install` doesn't compile anything. Source is formatted with Prettier (CI-enforced via `format:check`) so reviewers see real code, not bundle output. Auditable in an afternoon.
-- **Documented, versioned engineering phases**, each with grounded design rationale in the [CHANGELOG](https://github.com/ITcredibl/ghcp-mem/blob/main/CHANGELOG.md). No marketing claims that don't have code behind them.
-- **An evidence-citation gate in the compressor** — the LM cannot emit a decision without pointing at the captured event that produced it. Hallucinated rationale never reaches storage.
-- **An nDCG@K regression gate** runs in CI — if a ranker change regresses retrieval, the build fails.
-- **`/compliance` chat command** prints a one-shot audit report (grounding coverage, trust distribution, conflict counts, redaction stats) — built for the security reviewers in your org, not just for engineers.
+- **881 tests, zero native dependencies, zero open ports**: `npm install` doesn't compile anything. Source is formatted with Prettier (CI-enforced via `format:check`) so reviewers see real code, not bundle output. Auditable in an afternoon.
+- **Documented, versioned engineering phases**, each with grounded design rationale in the [CHANGELOG](https://github.com/ITcredibl/ghcp-mem/blob/main/CHANGELOG.md).
+- **An evidence-citation gate in the compressor**: the LM cannot emit a decision without pointing at the captured event that produced it. Hallucinated rationale never reaches storage.
+- **An nDCG@K regression gate** runs in CI: if a ranker change regresses retrieval, the build fails.
+- **`/compliance` chat command** prints a one-shot audit report (grounding coverage, trust distribution, conflict counts, redaction stats), built for the security reviewers in your org as well as for engineers.
 
 ---
 
@@ -104,7 +74,9 @@ We paid the Context Tax every morning too. We know the exact feeling of typing t
 - **Metadata-only lifecycle adapters:** `ghcp-mem-agent hook copilot postToolUse` or `ghcp-mem-agent hook claude PostToolUse` reads the provider event on stdin. Set `GHCP_MEM_ALLOW_HOOK_CAPTURE=true` and `GHCP_MEM_REPO_SCOPE` to opt in. Supported events are session start/end, post-tool-use, and pre-compaction, using each provider's event spelling. Only correlation metadata and tool names are captured, never prompts, arguments, results, or transcripts. Codex checkpoint interchange is supported; a Codex hook adapter is not implemented. Hook runtime compatibility must be tested in the installed host version.
 - **Fail-closed reads and writes:** encrypted MCP mutations preserve the encryption envelope, and a store that cannot be decrypted with the configured key runs read-less and write-suspended. MCP writes take a cross-process store lock and reload the store first, so concurrent MCP processes do not overwrite each other. Delete, lifecycle and outcome targets must be visible to the caller and writable under the organization policy; unauthorized and absent IDs look the same. Reads are limited to one repository: `GHCP_MEM_REPO_SCOPE`, or the repository derived from the launcher's working directory. Set `GHCP_MEM_ALLOW_CROSS_REPO=true` for cross-repository recall. With no resolvable scope, MCP reads return nothing and say why. MCP writes remain opt-in (`GHCP_MEM_ALLOW_MCP_WRITE=true`).
 
-Build the executables with `npm run bundle:prod`. To persist a checkpoint explicitly, pipe the bridge's JSON output to `node out/ciSeeder.js`. Use `GHCP_MEM_STORE_PATH` to select an isolated store. - **Concurrent writers and sharing:** the VS Code extension, the MCP server and the CI seeder all read, merge and write the same store file under one lock (`sessions.json.lock`), so concurrent writers keep each other's changes. Deletions are tombstones every writer honours. Files edited by hand bypass the lock: a readable edit is merged on the next write, and an unreadable one is kept in `~/.ghcp-mem/backups` first.
+Build the executables with `npm run bundle:prod`. To persist a checkpoint explicitly, pipe the bridge's JSON output to `node out/ciSeeder.js`. Use `GHCP_MEM_STORE_PATH` to select an isolated store.
+
+**Concurrent writers and sharing:** the VS Code extension, the MCP server and the CI seeder all read, merge and write the same store file under one lock (`sessions.json.lock`), so concurrent writers keep each other's changes. Deletions are tombstones every writer honours. Files edited by hand bypass the lock: a readable edit is merged on the next write, and an unreadable one is kept in `~/.ghcp-mem/backups` first.
 
 ### Durable Task Continuity (v1.19.0)
 
@@ -112,44 +84,36 @@ The MCP server now offers 27 tools: the existing memory surface, nine task tools
 
 ### Agent Context Runtime (v1.20.0)
 
-Memory alone is not continuity. v1.20.0 adds the runtime layer around it — all local, all auditable:
+v1.20.0 adds the runtime layer around the memory, all of it local and auditable:
 
-- **Lifecycle + branch validity** — every memory can carry an engineering-lifecycle state (`proposed → experimental → implemented → verified → merged → deployed`, with `deprecated`/`reverted` exits). States below `merged` are confined to the branch they were captured on, so parallel agents never inherit speculative decisions. Pre-1.20 memories are untouched (valid everywhere).
-- **Outcome memory** — `GHCP-MEM: Record Decision Outcome` (or `ghcpMem_record_outcome`) appends attributed, redacted results to a decision: improved / regressed / neutral / unknown. Regressed decisions sink below clean candidates in compiled context. Decisions are never rewritten.
-- **Attributed, scoped memory** — memories carry `kind:name` authors (`human:seyi`, `claude:reviewer`) and a scope level; `agent`-scoped memories are readable only by the agent identity that wrote them (launcher env `GHCP_MEM_AGENT_ID`). A committed `.github/memory/policy.json` governs which author kinds may write and read each scope; the MCP launcher must set `GHCP_MEM_POLICY_FILE` to that file for the server to enforce it. Every MCP read (tools, task context, `memory://` resources, derived lessons) applies the same authorization, and a lesson is withheld when any supporting memory is not visible to the reader. An invalid policy fails closed on MCP reads and writes, and suspends writes and startup injection in the extension.
-- **Context compiler** — `ghcpMem_compile` returns one bounded block (project rules → lessons → sessions reordered by lifecycle, outcomes and retrieval rank) with an explicit plan and omission receipts. Whole records in or out, never split; token counts are UTF-8-bytes/4 estimates.
-- **Knowledge graph + PR lineage** — `ghcpMem_knowledge_graph` traverses sessions, files, decisions, referenced PRs and outcomes (neighborhoods, shortest paths, Mermaid); lineage is parsed from local git merge history, no GitHub API.
-- **Memory verification** — the weekly janitor (and `GHCP-MEM: Verify Memory Facts Against Workspace`) checks whether paths a memory references still exist; stale references are reported, never silently mutated.
-- **Team sync (optional, git-backed, two modes)** — sealed AES-256-GCM bundles under `.github/memory/sync/` (repo readers without the passphrase see ciphertext), or **clear mode** (v1.21.0): one immutable JSON chunk per memory under `sync/clear/`, so team memory is reviewable in pull requests and branch merges never conflict. Clear chunks pass an export-time redaction gateway (secret re-scrub, absolute-path sanitization, optional author anonymization). Imported memories are stamped `origin: team` and rank at 0.75 trust until corroborated **on your machine** — an explicit `/accept`, or an improved outcome recorded *after* the import; a teammate's own feedback counters never travel and never count. `user`/`task`/`agent`-scoped and retracted memories never leave the machine; import is always an explicit command — a freshly pulled repo must never silently write into your memory. No SaaS backend.
-- **Skills from experience** — `GHCP-MEM: Export Learned Skills` renders procedural lessons into `.github/skills/ghcp-mem.skills.md` with citations and confidence. GHCP-MEM generates skill definitions; it never executes them.
-- **Effectiveness report** — `GHCP-MEM: Show Memory Effectiveness Report` measures what the store can evidence (outcome coverage, accept/reject reinforcement, grounding, lifecycle hygiene) and states plainly that store-side signals do not prove live-model gains.
-- **LongMemEval retrieval harness** — `npm run bench:longmem -- --dataset <longmemeval.json>` evaluates GHCP-MEM's retrieval layer (recall@k / MRR over answer sessions) against a locally downloaded [LongMemEval](https://github.com/xiaowu0162/LongMemEval) dataset. Deliberately labeled: it is not an end-to-end QA accuracy score and must not be compared against published LongMemEval numbers.
-- **Calibrated abstention + an honest paraphrase gap** — the MCP search abstains (machine-readable `no_confident_match`) rather than return incidental-overlap filler, requiring significant-term coverage, not just any shared word. And because lexical retrieval is genuinely weak on paraphrases, a held-out paraphrase benchmark (`npm run eval:paraphrase`) runs in CI: under calibration the system *abstains* on most paraphrases rather than serve lexical-luck hits, so the benchmark currently measures 0 — published in `scripts/eval-baseline.json` as the semantic gap, where any future nonzero score is real capability, not noise.
-- **Local semantic retrieval (opt-in, provider packs)** — one explicit setup command downloads a quantized embedding model + pure-WASM ONNX runtime (bge-small-en-v1.5, ~46 MB pack; every file checksum-pinned in source; no native binaries, no cloud calls), and both the extension and the MCP server gain a true semantic channel: a relevant memory is retrievable with **zero keyword overlap**, every response reports its `retrieval_mode` and provider, and provider failures surface as an explicit `lexical-fallback`, never silently. Measured honestly — dev set: recall@5 **0.839** [95% CI 0.784–0.891], paraphrase 68%; untuned frozen set: recall@5 **0.853** [CI 0.790–0.913], paraphrase 64% (lexical baseline: 0.591/13%) — at a 3.8–4.2% false-positive rate, with the thresholds that would buy more recall at more false positives rejected and documented in source. Models are registry entries with per-provider calibration; cached vectors carry provider identity + content hash, so a model change or an edited memory can never be scored against a stale embedding.
-- **`GHCP-MEM: Show Current Repo Memory`** — every stored row for this repo, in one report
-- **`@mem /why <query> :: 8ff196d`** — the per-signal math behind that ranking
-- **`@mem /compliance`** — grounding coverage, trust distribution, and redaction stats, audit-ready
+- **Lifecycle + branch validity**: every memory can carry an engineering-lifecycle state (`proposed → experimental → implemented → verified → merged → deployed`, with `deprecated`/`reverted` exits). States below `merged` are confined to the branch they were captured on, so parallel agents never inherit speculative decisions. Pre-1.20 memories are untouched (valid everywhere).
+- **Outcome memory**: `GHCP-MEM: Record Decision Outcome` (or `ghcpMem_record_outcome`) appends attributed, redacted results to a decision: improved / regressed / neutral / unknown. Regressed decisions sink below clean candidates in compiled context. Decisions are never rewritten.
+- **Attributed, scoped memory**: memories carry `kind:name` authors (`human:seyi`, `claude:reviewer`) and a scope level; `agent`-scoped memories are readable only by the agent identity that wrote them (launcher env `GHCP_MEM_AGENT_ID`). A committed `.github/memory/policy.json` governs which author kinds may write and read each scope; the MCP launcher must set `GHCP_MEM_POLICY_FILE` to that file for the server to enforce it. Every MCP read (tools, task context, `memory://` resources, derived lessons) applies the same authorization, and a lesson is withheld when any supporting memory is not visible to the reader. An invalid policy fails closed on MCP reads and writes, and suspends writes and startup injection in the extension.
+- **Context compiler**: `ghcpMem_compile` returns one bounded block (project rules → lessons → sessions reordered by lifecycle, outcomes and retrieval rank) with an explicit plan and omission receipts. Whole records in or out, never split; token counts are UTF-8-bytes/4 estimates.
+- **Knowledge graph + PR lineage**: `ghcpMem_knowledge_graph` traverses sessions, files, decisions, referenced PRs and outcomes (neighborhoods, shortest paths, Mermaid); lineage is parsed from local git merge history, no GitHub API.
+- **Memory verification**: the weekly janitor (and `GHCP-MEM: Verify Memory Facts Against Workspace`) checks whether paths a memory references still exist; stale references are reported, never silently mutated.
+- **Team sync (optional, git-backed, two modes)**: sealed AES-256-GCM bundles under `.github/memory/sync/` (repo readers without the passphrase see ciphertext), or **clear mode** (v1.21.0): one immutable JSON chunk per memory under `sync/clear/`, so team memory is reviewable in pull requests and branch merges never conflict. Clear chunks pass an export-time redaction gateway (secret re-scrub, absolute-path sanitization, optional author anonymization). Imported memories are stamped `origin: team` and rank at 0.75 trust until corroborated **on your machine**: an explicit `/accept`, or an improved outcome recorded *after* the import; a teammate's own feedback counters never travel and never count. `user`/`task`/`agent`-scoped and retracted memories never leave the machine; import is always an explicit command: a freshly pulled repo must never silently write into your memory. No SaaS backend.
+- **Skills from experience**: `GHCP-MEM: Export Learned Skills` renders procedural lessons into `.github/skills/ghcp-mem.skills.md` with citations and confidence. GHCP-MEM generates skill definitions; it never executes them.
+- **Effectiveness report**: `GHCP-MEM: Show Memory Effectiveness Report` measures what the store can evidence (outcome coverage, accept/reject reinforcement, grounding, lifecycle hygiene) and states plainly that store-side signals do not prove live-model gains.
+- **LongMemEval retrieval harness**: `npm run bench:longmem -- --dataset <longmemeval.json>` evaluates GHCP-MEM's retrieval layer (recall@k / MRR over answer sessions) against a locally downloaded [LongMemEval](https://github.com/xiaowu0162/LongMemEval) dataset. Deliberately labeled: it is not an end-to-end QA accuracy score and must not be compared against published LongMemEval numbers.
+- **Calibrated abstention + an honest paraphrase gap**: the MCP search abstains (machine-readable `no_confident_match`) rather than return incidental-overlap filler, requiring significant-term coverage, not just any shared word. And because lexical retrieval is genuinely weak on paraphrases, a held-out paraphrase benchmark (`npm run eval:paraphrase`) runs in CI: under calibration the system *abstains* on most paraphrases rather than serve lexical-luck hits, so the benchmark currently measures 0, published in `scripts/eval-baseline.json` as the semantic gap, where any future nonzero score is real capability, not noise.
+- **Local semantic retrieval (opt-in, provider packs)**: one explicit setup command downloads a quantized embedding model + pure-WASM ONNX runtime (bge-small-en-v1.5, ~46 MB pack; every file checksum-pinned in source; no native binaries, no cloud calls), and both the extension and the MCP server gain a true semantic channel: a relevant memory is retrievable with **zero keyword overlap**, every response reports its `retrieval_mode` and provider, and provider failures surface as an explicit `lexical-fallback`, never silently. Measured honestly: dev set recall@5 **0.839** [95% CI 0.784–0.891], paraphrase 68%; untuned frozen set recall@5 **0.853** [CI 0.790–0.913], paraphrase 64% (lexical baseline: 0.591/13%), at a 3.8–4.2% false-positive rate, with the thresholds that would buy more recall at more false positives rejected and documented in source. Models are registry entries with per-provider calibration; cached vectors carry provider identity + content hash, so a model change or an edited memory can never be scored against a stale embedding.
+- **`GHCP-MEM: Show Current Repo Memory`**: every stored row for this repo, in one report
+- **`@mem /why <query> :: 8ff196d`**: the per-signal math behind that ranking
+- **`@mem /compliance`**: grounding coverage, trust distribution, and redaction stats, audit-ready
 
-If any step above doesn't reproduce on your machine, that's a bug — [file it](https://github.com/ITcredibl/ghcp-mem/issues).
-
-<p align="center">
-  <a href="https://marketplace.visualstudio.com/items?itemName=ITcredibl.ghcp-mem">
-    <img src="https://img.shields.io/badge/Step_1_·_Install_from_Marketplace-007ACC?style=for-the-badge&logo=visualstudiocode&logoColor=white" alt="Install from Marketplace" height="40">
-  </a>
-</p>
+If any step above doesn't reproduce on your machine, that's a bug: [file it](https://github.com/ITcredibl/ghcp-mem/issues).
 
 ---
 
-## The cost of doing nothing
+## What unmanaged context costs over time
 
-Ignore it, and the Context Tax doesn't stay flat — it compounds, session by session:
-
-| If you don't act | What it costs you |
+| Gap | Cost |
 |---|---|
 | Catch-up tokens stay invisible | You burn 2,000–10,000 tokens per chat re-explaining what's already in your repo |
-| Decisions live only in your head | Three weeks later, you can't remember *why* the auth refactor took the shape it did — and Copilot guesses |
-| AI "memory" you can't audit | The model surfaces a confident claim once, you act on it, and only later discover it was wrong — trust is broken |
-| Conflicting decisions stack up | "We use JWT" / "We switched to sessions" / "We're back on JWT for mobile" — Copilot sees them all, picks one at random |
+| Decisions live only in your head | Three weeks later, you can't remember *why* the auth refactor took the shape it did, and Copilot guesses |
+| AI "memory" you can't audit | The model surfaces a confident claim once, you act on it, and only later discover it was wrong |
+| Conflicting decisions stack up | "We use JWT" / "We switched to sessions" / "We're back on JWT for mobile": Copilot sees them all, picks one at random |
 | Compliance reviews require a research project | When security asks *what does this tool know about our code?*, you can't answer in under a day |
 
 ---
@@ -158,32 +122,29 @@ Ignore it, and the Context Tax doesn't stay flat — it compounds, session by se
 
 | Before | After |
 |---|---|
-| The engineer who re-explains the project every morning | The engineer whose AI already knows — with receipts |
+| Re-explaining the project every morning | An AI that already knows, with receipts |
 | "Let me find that decision…" (20 minutes of git archaeology) | `@mem /search why did we switch` (500 tokens, 2 seconds) |
-| Trusting AI memory on faith | Auditing AI memory on evidence — every claim cites its source |
-| Paying the Context Tax daily | Spending those tokens on shipping |
+| Trusting AI memory on faith | Auditing AI memory on evidence: every claim cites its source |
 
 With GHCP-MEM in place:
 
-- 🟢 **Your Copilot resumes where you left off.** The auto-injected memory file makes every new session start with context already loaded.
-- 🟢 **Every decision is cited.** `@mem /entity src/auth.ts` shows you the supersession chain, the evidence, the contributors — in 500 tokens.
-- 🟢 **Wrong rank? You see why.** `@mem /why <q> :: <id>` breaks down every signal that contributed to a ranking — when the system is wrong, it tells you exactly why.
-- 🟢 **Contradictions surface before they bite.** `/conflicts` flags "we picked X *instead of* Y" decisions that overlap with older choices.
-- 🟢 **Token bill goes down.** The startup primer biases Copilot toward MCP queries (~200–500 tokens) over file opens (~2,000–10,000 tokens) for history questions — a modeled 5–20× estimate; run `@mem /savings` for the breakdown on your own store (exact token counts when the model tokenizer is available, chars÷4 heuristic otherwise).
-- 🟢 **Security review takes 5 minutes.** `/compliance` prints the audit report. You hand it to the reviewer and move on.
-
-**Tokens go to building. Decisions stay grounded. Trust holds.**
+- **Your Copilot resumes where you left off.** The auto-injected memory file makes every new session start with context already loaded.
+- **Every decision is cited.** `@mem /entity src/auth.ts` shows you the supersession chain, the evidence, the contributors, in 500 tokens.
+- **Wrong rank? You see why.** `@mem /why <q> :: <id>` breaks down every signal that contributed to a ranking.
+- **Contradictions surface before they bite.** `/conflicts` flags "we picked X *instead of* Y" decisions that overlap with older choices.
+- **Token bill goes down.** The startup primer biases Copilot toward MCP queries (~200–500 tokens) over file opens (~2,000–10,000 tokens) for history questions, a modeled 5–20× estimate; run `@mem /savings` for the breakdown on your own store (exact token counts when the model tokenizer is available, chars÷4 heuristic otherwise).
+- **Security review takes 5 minutes.** `/compliance` prints the audit report. You hand it to the reviewer and move on.
 
 ---
 
-## How it surfaces (4 pillars at a glance)
+## Memory, token routing, retrieval and agent integration
 
 | Pillar | What it delivers | Try it |
 |---|---|---|
-| **🧠 Memory** | Persistent, structured record of what you changed, decided, fixed, deployed — captured locally from real editor events | `@mem /recent` · `@mem /entity src/<file>` |
-| **💰 Tokens** | Auto-routing primer in every Copilot session steers the agent to cheap MCP queries over file opens | `@mem /route <question>` shows the cost estimate |
-| **⚡ Performance** | Hybrid retrieval — BM25 + recency + embeddings + match-ratio + decayed confidence + reinforcement, with an optional LM rerank on the top-K, tuned by per-user adaptive weights, gated by nDCG@K regression suite (marginal lift of each stage is published in the [real-world ablation](docs/BENCHMARKS-REAL.md)) | `@mem /why <q> :: <id>` decomposes the score |
-| **🤖 AI agentic coding** | MCP memory plus governed task continuity (27 tools), evidence-grounded decisions, conflict detection and scoped context compilation | `npx ghcp-mem-mcp` exposes all tools over stdio; task APIs require launcher policy |
+| **Memory** | Persistent, structured record of what you changed, decided, fixed, deployed, captured locally from real editor events | `@mem /recent` · `@mem /entity src/<file>` |
+| **Tokens** | Auto-routing primer in every Copilot session steers the agent to cheap MCP queries over file opens | `@mem /route <question>` shows the cost estimate |
+| **Retrieval** | Hybrid retrieval: BM25 + recency + embeddings + match-ratio + decayed confidence + reinforcement, with an optional LM rerank on the top-K, tuned by per-user adaptive weights, gated by nDCG@K regression suite (marginal lift of each stage is published in the [real-world ablation](docs/BENCHMARKS-REAL.md)) | `@mem /why <q> :: <id>` decomposes the score |
+| **Agentic coding** | MCP memory plus governed task continuity (27 tools), evidence-grounded decisions, conflict detection and scoped context compilation | `npx ghcp-mem-mcp` exposes all tools over stdio; task APIs require launcher policy |
 
 It surfaces memory through:
 
@@ -191,7 +152,7 @@ It surfaces memory through:
 - native Copilot **agent tools** (`#ghcpMemSearch`, `#ghcpMemStore`, `#ghcpMemAudit`, `#ghcpMemLessons`)
 - a bundled **stdio MCP server** with 27 tools for Cursor, Cline, Windsurf, Claude Desktop, and GitHub Copilot CLI
 
-### Why engineers trust it (deeper guarantees)
+### Guarantees and how they are enforced
 
 | What GHCP-MEM does | Why it matters |
 |---|---|
@@ -214,11 +175,11 @@ It surfaces memory through:
 
 ---
 
-## How it works
+## How it works: install, capture, query
 
 ### Step 1: Install it
 
-> **Live on the VS Code Marketplace** — one-click install, auto-updates included.
+The extension is live on the VS Code Marketplace: one-click install, auto-updates included.
 
 <p>
   <a href="https://marketplace.visualstudio.com/items?itemName=ITcredibl.ghcp-mem">
@@ -245,10 +206,10 @@ Every release from **v1.6.1 onward** uploads four artifacts to its [GitHub Relea
 |---|---|
 | `ghcp-mem.vsix` | The exact build the Marketplace publishes |
 | `ghcp-mem.vsix.sha256` | Tamper-evident integrity for the `.vsix` |
-| `sbom.json` (CycloneDX) | Every npm dependency that ends up in the bundle — auditable before install |
+| `sbom.json` (CycloneDX) | Every npm dependency that ends up in the bundle, auditable before install |
 | `release-manifest.json` + SLSA L3 provenance attestation | Build provenance: this `.vsix` was built by the public `release.yml` workflow on the matching tag |
 
-> **Backfilled v1.5.0–v1.6.0 releases** include `.vsix` + `.sha256` + `sbom.json` + a manifest, but **not** the SLSA L3 attestation — those tags predate the workflow fix that lets the attestor run successfully. Verify them via the SHA-256 + SBOM only. v1.6.1+ has the full L3 trail.
+> **Backfilled v1.5.0–v1.6.0 releases** include `.vsix` + `.sha256` + `sbom.json` + a manifest, but **not** the SLSA L3 attestation: those tags predate the workflow fix that lets the attestor run successfully. Verify them via the SHA-256 + SBOM only. v1.6.1+ has the full L3 trail.
 
 End-to-end verification script you can paste into a terminal:
 
@@ -282,7 +243,7 @@ diff /tmp/release-extension.sha256 /tmp/installed-extension.sha256 \
 gh attestation verify ghcp-mem.vsix --owner ITcredibl
 ```
 
-Step 3 catches the only attack that step 2 can't: a tampered Marketplace artifact that wasn't built from the public source. If step 3's `diff` shows a mismatch on a v1.6.1+ install, **don't trust the install** — open an issue with the diff and the installed-extension manifest.
+Step 3 catches the only attack that step 2 can't: a tampered Marketplace artifact that wasn't built from the public source. If step 3's `diff` shows a mismatch on a v1.6.1+ install, **don't trust the install**: open an issue with the diff and the installed-extension manifest.
 
 ### Step 2: Let it capture your work
 
@@ -314,7 +275,7 @@ Or connect the bundled MCP server from clients like Cursor, Cline, Windsurf, Cla
 
 ## Get started
 
-Stop paying the Context Tax. Five minutes from install to proof:
+Five minutes from install to proof:
 
 1. Install **GHCP-MEM**
 2. Open any workspace with git history and accept the **Seed from Git History** prompt (~30s)
@@ -323,7 +284,7 @@ Stop paying the Context Tax. Five minutes from install to proof:
 5. Run **`@mem /savings`** after a few sessions to see session-by-session and lifetime token-savings (measured with the model tokenizer when available)
 
 <details>
-<summary><b>📺 Watch the install in 5 seconds</b></summary>
+<summary><b>Watch the install (5 seconds)</b></summary>
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/ITcredibl/ghcp-mem/main/images/demo/install-animation.gif" alt="Animated terminal: code --install-extension ITcredibl.ghcp-mem then installed successfully" width="720">
@@ -337,24 +298,17 @@ Stop paying the Context Tax. Five minutes from install to proof:
 
 GHCP-MEM is the local, auditable session-memory layer for engineers who live in VS Code, use Copilot, work in Azure-heavy enterprise environments, and cannot run cloud memory services, sidecars, local HTTP workers, or native dependencies.
 
-If your machine is locked down, air-gapped, or subject to data residency rules, GHCP-MEM is designed for your constraints — not around them.
+If your machine is locked down, air-gapped, or subject to data residency rules, GHCP-MEM is designed for those constraints.
 
 ---
 
 ## Why teams need this
 
-Without persistent session memory, the Context Tax bills every engineer on the team, every session:
-
-- tokens burned re-explaining what the project does
-- tokens burned re-establishing architecture and patterns
-- tokens burned re-learning why a decision was made
-- more tokens spent on the same work, slower progress, worse answers
-
-GHCP-MEM ends that tax. **The tokens you stop wasting on catch-up are the tokens that get your work done.**
+Without persistent session memory, every engineer on the team spends tokens each session re-explaining what the project does, re-establishing its architecture and patterns, and re-learning why decisions were made. GHCP-MEM removes that recurring cost.
 
 ---
 
-## See it in action
+## The capture pipeline in action
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/ITcredibl/ghcp-mem/main/images/demo/pipeline-animation.gif" alt="Animated GHCP-MEM pipeline: edits flow through redaction and compression, then return as recalled memory in chat" width="900">
@@ -433,7 +387,7 @@ This keeps memory useful without dumping huge amounts of text into every prompt.
 
 ### Visual Timeline
 
-**`GHCP-MEM: Open Visual Timeline`** (Command Palette) opens a full WebviewPanel timeline — color-coded by observation type, searchable by keyword or branch, with expandable session cards.
+**`GHCP-MEM: Open Visual Timeline`** (Command Palette) opens a full WebviewPanel timeline, color-coded by observation type, searchable by keyword or branch, with expandable session cards.
 
 ### Session CodeLens
 
@@ -451,27 +405,27 @@ A `📚 N sessions touched this file` lens appears at the top of every opened so
 | `@mem /decisions [keyword]` | ADR-style decision log deduped across all sessions |
 | `@mem /savings` | Session and lifetime token-savings measurements plus GPT-4o dollar-equivalent |
 | `@mem /whereami` | Interruption-recovery brief: what you were doing, where you left off, your next step |
-| `@mem /debt` | Technical debt ledger — TODO/FIXME/HACK signals grouped by age and file |
+| `@mem /debt` | Technical debt ledger: TODO/FIXME/HACK signals grouped by age and file |
 | `@mem /adr [topic]` | Formal Architecture Decision Record auto-generated from session history |
-| `@mem /pr [branch\|PR#]` | PR review context — surface sessions matching the PR's changed files |
-| `@mem /precommit` | Pre-commit check — verify staged changes against past architectural decisions |
+| `@mem /pr [branch\|PR#]` | PR review context: surface sessions matching the PR's changed files |
+| `@mem /precommit` | Pre-commit check: verify staged changes against past architectural decisions |
 
 ### Trust + lineage commands (added in 1.6.0)
 
 | Command | What it does |
 |---|---|
-| `@mem /entity <path>[#symbol]` | Aggregate every session that touched a file or LSP symbol — decisions, problems, topics, supersession lineage, recent sessions |
-| `@mem /snippet <query>` | Chunk-level retrieval — returns the exact decision/problem text matching the query (not whole sessions) |
+| `@mem /entity <path>[#symbol]` | Aggregate every session that touched a file or LSP symbol: decisions, problems, topics, supersession lineage, recent sessions |
+| `@mem /snippet <query>` | Chunk-level retrieval: returns the exact decision/problem text matching the query (not whole sessions) |
 | `@mem /conflicts` / `/conflicts dismiss <id>` | List or dismiss pending heuristic conflict warnings (e.g. "use JWT *instead of* cookies" overlapping with an older cookie-session decision) |
-| `@mem /lineage <id>` | Cross-session causal chain — predecessors and successors sharing files within ±30 days, edge-labeled (`introduced_issue_fixed_by`, etc.) |
-| `@mem /verify <id>` | Re-run SHA-based grounding validation — per-file `verified` / `drifted` / `missing` breakdown |
+| `@mem /lineage <id>` | Cross-session causal chain: predecessors and successors sharing files within ±30 days, edge-labeled (`introduced_issue_fixed_by`, etc.) |
+| `@mem /verify <id>` | Re-run SHA-based grounding validation: per-file `verified` / `drifted` / `missing` breakdown |
 | `@mem /correct <id> <text>` | Capture a correction note that supersedes the original session (kept in the audit log) |
 | `@mem /supersede <newer> <older>` | Mark one session as superseding another; auto-acknowledges matching conflict warnings |
 | `@mem /retract <id> [reason]` / `/retract undo <id>` | Exclude a session from retrieval/injection (reversible) |
-| `@mem /noise <id>` / `/noise undo <id>` | Mark a session as low-quality noise — same effect as the ingestion quality gate, reversible |
+| `@mem /noise <id>` / `/noise undo <id>` | Mark a session as low-quality noise, same effect as the ingestion quality gate, reversible |
 | `@mem /janitor` | Re-score every stored session against the current quality floor and flag/unflag low-quality memories |
-| `@mem /accept <id>` / `/reject <id>` | Reinforcement signal — strengthens or weakens a session's retrieval ranking |
-| `@mem /why <query> :: <id>` | Score-decomposition explainer — break down every signal contribution (keyword, recency, confidence, feedback, …) |
+| `@mem /accept <id>` / `/reject <id>` | Reinforcement signal: strengthens or weakens a session's retrieval ranking |
+| `@mem /why <query> :: <id>` | Score-decomposition explainer: break down every signal contribution (keyword, recency, confidence, feedback, …) |
 | `@mem /graph [file:<path>]` | Mermaid flowchart of the decision graph (supersession + correction + causal edges) for paste into PRs/ADRs |
 | `@mem /compliance` | One-shot audit report: grounding coverage, trust distribution, conflict counts, redaction stats |
 
@@ -480,17 +434,17 @@ A `📚 N sessions touched this file` lens appears at the top of every opened so
 | Command | What it does |
 |---|---|
 | `@mem /lessons` | List the consolidated **semantic** (facts) and **procedural** (how-to) lessons distilled from recurring decisions across your sessions |
-| `@mem /lessons add <text>` | Pin a hand-authored lesson on the hot path (redacted first) — the "remember this" write |
+| `@mem /lessons add <text>` | Pin a hand-authored lesson on the hot path (redacted first): the "remember this" write |
 | `@mem /lessons forget <id>` | Delete a lesson by id prefix |
 | `@mem /evict <id>` | Drop a session from the injected working set for this VS Code session **without** deleting it from disk |
 | `@mem /pin <id>` | Restore a session previously dropped with `/evict` |
-| `@mem /route <question>` | Context-acquisition recommender — estimates whether an MCP query or a file open is cheaper for a given question |
+| `@mem /route <question>` | Context-acquisition recommender: estimates whether an MCP query or a file open is cheaper for a given question |
 
 ---
 
 ### Project memory rules (team-shared, git-committed)
 
-Durable, team-authored directives — the GHCP-MEM answer to Cursor's `.cursorrules` / Continue's project context. Unlike pinned lessons (personal, local), **project rules live in a git-committed file** so they travel with the repo and apply for everyone who clones it. They inject at the **top** of every Copilot/agent session — ahead of the routing primer, lessons, and session cards — and are **never evicted**.
+Durable, team-authored directives: the GHCP-MEM answer to Cursor's `.cursorrules` / Continue's project context. Unlike pinned lessons (personal, local), **project rules live in a git-committed file** so they travel with the repo and apply for everyone who clones it. They inject at the **top** of every Copilot/agent session, ahead of the routing primer, lessons, and session cards, and are **never evicted**.
 
 - **Source of truth:** `.github/memory/rules.md`, grouped under `## Architecture / Conventions / Constraints / Gotchas / General`. Commit it to share with your team.
 - **Always-on:** rules inject even before you've captured any sessions, and a hand-edited secret in the file is **redacted** before it reaches any generated context.
@@ -534,7 +488,7 @@ Durable, team-authored directives — the GHCP-MEM answer to Cursor's `.cursorru
 | **Capture** | `GHCP-MEM: Capture Session Snapshot Now` | Manually trigger compression (`⌘⇧⌥S` / `Ctrl+Shift+Alt+S`) |
 |  | `GHCP-MEM: Compress Current Session` | Compress with progress |
 | **Inspect** | `GHCP-MEM: Show Stored Context` | Open a markdown report of sessions |
-|  | `GHCP-MEM: Edit Project Memory Rules` | Open/create `.github/memory/rules.md` — team-shared rules injected first in every session |
+|  | `GHCP-MEM: Edit Project Memory Rules` | Open/create `.github/memory/rules.md`: team-shared rules injected first in every session |
 |  | `GHCP-MEM: Show Memory Health Score` | Show 0-100 health score and notes |
 |  | `GHCP-MEM: Run Retrieval Eval` | Compare retrieval quality |
 |  | `GHCP-MEM: Open Visual Timeline` | Color-coded WebviewPanel timeline of all sessions |
@@ -585,18 +539,18 @@ Copilot agent mode can call these without a separate MCP setup:
 | `/export` | `@mem /export a1b2c3d4` |
 | `/azure` | `@mem /azure key-vault` |
 | `/health` | `@mem /health` |
-| `/savings` | `@mem /savings` — per-session and lifetime token-savings with dollar-equivalent. Counts are **measured** with the active Copilot model's tokenizer when a chat model is available, falling back to a chars/4 heuristic offline |
-| `/related` | `@mem /related` — sessions touching the currently open file |
-| `/decisions` | `@mem /decisions` or `@mem /decisions auth` — ADR-style decision log |
-| `/standup` | `@mem /standup` or `@mem /standup yesterday` — AI daily standup note |
-| `/commit` | `@mem /commit` — AI conventional commit message from staged diff + sessions |
-| `/ask` | `@mem /ask why did we change the auth flow?` — RAG Q&A over session history |
-| `/recap` | `@mem /recap 7d` / `30d` / `90d` — narrative engineering recap for retros |
-| `/whereami` | `@mem /whereami` — interruption recovery brief with AI re-entry suggestion |
-| `/debt` | `@mem /debt` — technical debt ledger from session signals, grouped by age |
-| `/adr` | `@mem /adr auth` — formal ADR auto-generated from session history |
-| `/pr` | `@mem /pr main` or `@mem /pr 42` — PR review context from session history |
-| `/precommit` | `@mem /precommit` — pre-commit architectural consistency check |
+| `/savings` | `@mem /savings`: per-session and lifetime token-savings with dollar-equivalent. Counts are **measured** with the active Copilot model's tokenizer when a chat model is available, falling back to a chars/4 heuristic offline |
+| `/related` | `@mem /related`: sessions touching the currently open file |
+| `/decisions` | `@mem /decisions` or `@mem /decisions auth`: ADR-style decision log |
+| `/standup` | `@mem /standup` or `@mem /standup yesterday`: AI daily standup note |
+| `/commit` | `@mem /commit`: AI conventional commit message from staged diff + sessions |
+| `/ask` | `@mem /ask why did we change the auth flow?`: RAG Q&A over session history |
+| `/recap` | `@mem /recap 7d` / `30d` / `90d`: narrative engineering recap for retros |
+| `/whereami` | `@mem /whereami`: interruption recovery brief with AI re-entry suggestion |
+| `/debt` | `@mem /debt`: technical debt ledger from session signals, grouped by age |
+| `/adr` | `@mem /adr auth`: formal ADR auto-generated from session history |
+| `/pr` | `@mem /pr main` or `@mem /pr 42`: PR review context from session history |
+| `/precommit` | `@mem /precommit`: pre-commit architectural consistency check |
 
 ---
 
@@ -614,7 +568,7 @@ Copilot agent mode can call these without a separate MCP setup:
 | `ghcpMem.retentionDays` | `90` | Age-based retention |
 | `ghcpMem.contextRetrievalCount` | `5` | Number of injected matches |
 | `ghcpMem.scope` | `"repo"` | Retrieval scope: `user`, `workspace`, or `repo`. Default is `repo` so memories don't leak across projects |
-| `ghcpMem.globalTags` | `["global"]` | User tags that promote a session to always-included status regardless of scope — reserve for cross-repo knowledge (org coding standards, naming, WAF) |
+| `ghcpMem.globalTags` | `["global"]` | User tags that promote a session to always-included status regardless of scope; reserve for cross-repo knowledge (org coding standards, naming, WAF) |
 | `ghcpMem.qualityFloor` | `0.3` | Minimum heuristic quality score (0–1) required for a captured session to be injected. Sessions below the floor are flagged `lowQuality`, kept on disk for audit, and excluded from the startup block. Set to `0` to disable the gate |
 | `ghcpMem.janitorEnabled` | `true` | Periodically re-score stored sessions against the current `qualityFloor` |
 | `ghcpMem.janitorIntervalDays` | `7` | Days between janitor re-scoring passes |
@@ -637,14 +591,11 @@ Copilot agent mode can call these without a separate MCP setup:
 | `ghcpMem.autosave.eventThreshold` | `40` | Autosave after buffered event threshold |
 | `ghcpMem.autosave.minutesThreshold` | `20` | Autosave after time threshold |
 | `ghcpMem.captureFileEdits` | `true` | Capture file edits |
-| `ghcpMem.captureDiagnostics` | `true` | Capture diagnostics |
-| `ghcpMem.captureTerminalCommands` | `true` | Capture terminal commands |
 | `ghcpMem.captureDiagnostics` | `true` | Capture error/warning diagnostics |
+| `ghcpMem.captureTerminalCommands` | `true` | Capture terminal commands |
 | `ghcpMem.captureGitOps` | `true` | Capture git operations |
-| `ghcpMem.redactSecrets` | `true` | Redact secrets and PII |
 | `ghcpMem.idleTimeoutSeconds` | `30` | Seconds of inactivity before idle-triggered compression (0 = disabled) |
 | `ghcpMem.customRedactionRules` | `[]` | Array of custom regex redaction rules for enterprise compliance modes |
-| `ghcpMem.captureGitOps` | `true` | Capture git operations |
 
 </details>
 
@@ -667,22 +618,27 @@ GHCP-MEM mirrors memory to `~/.ghcp-mem/sessions.json`. MCP-compatible clients c
 
 Use **`GHCP-MEM: Show External MCP Client Config`** to get the resolved path on your machine.
 
-**Exposed MCP tools (14 total):**
+**Exposed MCP tools (27 total — 18 memory, 9 task):**
 
-- `ghcpMem_search(query, type?, sinceDays?, tag?, workspaceName?, limit?)` — keyword + RRF search
-- `ghcpMem_recent(limit?, workspaceName?)` — most recent sessions
-- `ghcpMem_timeline(days?, limit?)` — sessions by time window
-- `ghcpMem_get(id)` — full session by ID prefix
-- `ghcpMem_store(summary, tags?, observationType?)` — write a new session from an external client
-- `ghcpMem_delete(id)` — delete a session by ID prefix
-- `ghcpMem_entity(path)` — aggregate every session touching a file/symbol
-- `ghcpMem_snippets(query, limit?)` — chunk-level decision/problem retrieval
-- `ghcpMem_conflicts()` — pending heuristic conflict warnings
-- `ghcpMem_lineage(id)` — cross-session causal chain
-- `ghcpMem_explain(query, id)` — score decomposition for a session
-- `ghcpMem_graph(file?)` — Mermaid decision graph
-- `ghcpMem_route(query, fileSizes?)` — cheapest-path context recommender
-- `ghcpMem_lessons(kind?, limit?)` — consolidated semantic + procedural lessons
+- `ghcpMem_search(query, type?, sinceDays?, tag?, workspaceName?, limit?)`: keyword + RRF search
+- `ghcpMem_recent(limit?, workspaceName?)`: most recent sessions
+- `ghcpMem_timeline(days?, limit?)`: sessions by time window
+- `ghcpMem_get(id)`: full session by ID prefix
+- `ghcpMem_store(summary, tags?, observationType?)`: write a new session from an external client
+- `ghcpMem_delete(id)`: delete a session by ID prefix
+- `ghcpMem_entity(path)`: aggregate every session touching a file/symbol
+- `ghcpMem_snippets(query, limit?)`: chunk-level decision/problem retrieval
+- `ghcpMem_conflicts()`: pending heuristic conflict warnings
+- `ghcpMem_lineage(id)`: cross-session causal chain
+- `ghcpMem_explain(query, id)`: score decomposition for a session
+- `ghcpMem_graph(file?)`: Mermaid decision graph
+- `ghcpMem_route(query, fileSizes?)`: cheapest-path context recommender
+- `ghcpMem_lessons(kind?, limit?)`: consolidated semantic + procedural lessons
+- `ghcpMem_compile(goal, maxTokens?)`: budgeted context pack for a goal
+- `ghcpMem_knowledge_graph(key?, depth?)`: entity/decision graph traversal
+- `ghcpMem_set_lifecycle(id, lifecycle)`: lifecycle state transition (write-gated)
+- `ghcpMem_record_outcome(id, status, observations?)`: record what happened after a decision (write-gated)
+- Task continuity (9): `ghcpMem_start_task`, `ghcpMem_task_status`, `ghcpMem_update_task`, `ghcpMem_checkpoint`, `ghcpMem_resume`, `ghcpMem_compile_context`, `ghcpMem_complete_task`, `ghcpMem_cancel_task`, `ghcpMem_purge_task`
 
 ---
 
@@ -771,7 +727,7 @@ More detail: [docs/diagrams/pipeline.mmd](https://github.com/ITcredibl/ghcp-mem/
 
 > **All GHCP-MEM data stays on your machine.** GHCP-MEM has no backend, opens no ports, and sends no telemetry to any third party.
 >
-> Note: LM compression uses `vscode.lm` — your existing GitHub Copilot subscription — meaning compressed session summaries pass through Copilot's LM. No GHCP-MEM service is involved.
+> Note: LM compression uses `vscode.lm` (your existing GitHub Copilot subscription), meaning compressed session summaries pass through Copilot's LM. No GHCP-MEM service is involved.
 
 - **Storage:** VS Code `globalState` plus atomic mirror to `~/.ghcp-mem/sessions.json`
 - **LM traffic:** your existing Copilot subscription only
@@ -798,7 +754,7 @@ More detail: [docs/diagrams/pipeline.mmd](https://github.com/ITcredibl/ghcp-mem/
 
 ## Uninstall
 
-To remove GHCP-MEM completely — extension, stored sessions, workspace artifact, and any MCP/cross-editor injections — follow the step-by-step guide:
+To remove GHCP-MEM completely (extension, stored sessions, workspace artifact, and any MCP/cross-editor injections), follow the step-by-step guide:
 
 **[docs/UNINSTALL.md](https://github.com/ITcredibl/ghcp-mem/blob/main/docs/UNINSTALL.md)**
 
@@ -814,7 +770,7 @@ Quick summary:
 
 ## License
 
-MIT — see [LICENSE](https://github.com/ITcredibl/ghcp-mem/blob/main/LICENSE).
+MIT; see [LICENSE](https://github.com/ITcredibl/ghcp-mem/blob/main/LICENSE).
 
 ---
 

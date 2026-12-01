@@ -1,6 +1,6 @@
 <div align="center">
 
-# 🎬 GHCP-MEM v1.24.0 — Live Demo
+# GHCP-MEM v1.24.0 — Live Demo
 
 ### A 6-minute walkthrough that exercises every capability
 
@@ -15,7 +15,7 @@
 
 ---
 
-## 🗺️ Demo Roadmap
+## Demo Roadmap
 
 ```mermaid
 timeline
@@ -42,11 +42,11 @@ timeline
 
 | Section | Steps | Total |
 |---|---|---|
-| 🩺 **Health & Setup** | 0 → 2 | ~45 s |
-| 🔍 **Retrieval** | 3 → 6 | ~95 s |
-| 💾 **Resilience** | 7 → 8 | ~105 s |
-| 🌐 **Reach & Quality** | 9 → 11 | ~105 s |
-| 🧠 **Compatibility** | 12 | ~15 s |
+| **Health & Setup** | 0 → 2 | ~45 s |
+| **Retrieval** | 3 → 6 | ~95 s |
+| **Resilience** | 7 → 8 | ~105 s |
+| **Reach & Quality** | 9 → 11 | ~105 s |
+| **Compatibility** | 12 | ~15 s |
 
 ---
 
@@ -92,10 +92,10 @@ flowchart LR
 
 - `Ctrl+Shift+P` → **`GHCP-MEM: Show Memory Health Score`**
 - A markdown doc opens with:
-  - 🎯 Overall score (0–100) and density glyph
-  - 🔒 Redaction coverage %, typed %, tagged %
-  - 🧬 Dedup ratio, retention headroom
-  - 📝 Notes (e.g. *"X% sessions have no observation type"*)
+  - Overall score (0–100) and density glyph
+  - Redaction coverage %, typed %, tagged %
+  - Dedup ratio, retention headroom
+  - Notes (e.g. *"X% sessions have no observation type"*)
 
 **Or** in chat: `@mem /health`.
 
@@ -189,14 +189,14 @@ sequenceDiagram
 
 - Run **`GHCP-MEM: Clear All Stored Context`** → confirm. (All sessions gone.)
 - Run **`GHCP-MEM: Restore From Backup`** → pick the most recent backup → confirm.
-- Tree view repopulates instantly.
+- Tree view repopulates.
 
 ---
 
 ## 8. Memory packs (team sharing) (60 sec)
 
 <details open>
-<summary><b>📦 Full pack lifecycle: Export → Clear → Import → Uninstall</b></summary>
+<summary><b>Full pack lifecycle: Export → Clear → Import → Uninstall</b></summary>
 
 **Export:**
 
@@ -228,9 +228,9 @@ sequenceDiagram
 
 1. `Ctrl+Shift+P` → **`GHCP-MEM: Show External MCP Client Config`**
 2. A markdown doc opens with:
-   - 🗂️ The store mirror path: `~/.ghcp-mem/sessions.json`
-   - 📡 The bundled stdio server path: `<extension>/out/mcpServer.js`
-   - 📋 Copy-pasteable `mcp.json` snippets for Cursor / Cline / Windsurf / Claude Desktop
+   - The store mirror path: `~/.ghcp-mem/sessions.json`
+   - The bundled stdio server path: `<extension>/out/mcpServer.js`
+   - Copy-pasteable `mcp.json` snippets for Cursor / Cline / Windsurf / Claude Desktop
 
 ```mermaid
 sequenceDiagram
@@ -268,7 +268,7 @@ $mcp = (Get-ChildItem "$env:USERPROFILE\.vscode\extensions\*ghcp-mem*\out\mcpSer
 '@ | node $mcp
 ```
 
-Returns the 6-tool catalog: `ghcpMem_search`, `ghcpMem_recent`, `ghcpMem_timeline`, `ghcpMem_get`, `ghcpMem_store`, `ghcpMem_delete`.
+Returns the 27-tool catalog: 18 memory tools (`ghcpMem_search`, `ghcpMem_get`, `ghcpMem_store`, `ghcpMem_lineage`, ...) plus the 9 task-continuity tools.
 
 > [!TIP]
 > **What this demonstrates:** Copilot-only is gone; any MCP client can read the store over a stdio JSON-RPC channel.
@@ -322,11 +322,11 @@ Effective changes:
 This mirrors the contract of the cloud-hosted [GitHub Copilot Memory](https://docs.github.com/en/copilot/concepts/agents/copilot-memory) preview, so users moving between the cloud agent and the local IDE see consistent behaviour.
 
 > [!TIP]
-> **What this demonstrates:** parity-mode for Pro users who also use Copilot Memory in the cloud — same retention, same scope, no surprises.
+> **What this demonstrates:** parity-mode for Pro users who also use Copilot Memory in the cloud — same retention, same scope.
 
 ---
 
-## ✅ Run the full test suite (anytime)
+## Run the full test suite (anytime)
 
 Terminal (from the repo root):
 
@@ -334,13 +334,13 @@ Terminal (from the repo root):
 npm test
 ```
 
-You should see **878 tests** (874 pass; the 4 semantic-model tests skip until `scripts/setup-semantic.mjs` installs the assets), including encrypted MCP writes, malformed deletes, bounded retrieval, checkpoint integrity/expiry, metadata-only adapters, matched-run accounting, durable task journals, process races, interruption recovery, scoped resume, verifier policy and owner purge.
+You should see **881 tests** (877 pass; the 4 semantic-model tests skip until `scripts/setup-semantic.mjs` installs the assets), including encrypted MCP writes, malformed deletes, bounded retrieval, checkpoint integrity/expiry, metadata-only adapters, matched-run accounting, durable task journals, process races, interruption recovery, scoped resume, verifier policy and owner purge.
 
 For the task-continuity demo, run `npm run test:tasks`. The scripted workflow starts a shared task under a Copilot-labelled principal, resumes under a Claude-labelled principal, rejects client-supplied privileges, requires an authorized verifier to complete, and checks the public MCP context excludes unrelated repository/branch history. Separate scenarios exercise process interruption and competing writers. These are deterministic protocol tests, not live model demonstrations. Launcher configuration and limitations are documented in the README's Durable Task Continuity section.
 
 ```
-ℹ tests 878
-ℹ pass 835
+ℹ tests 881
+ℹ pass 877
 ℹ fail 0
 ℹ skipped 4
 ```
@@ -349,24 +349,24 @@ The CI pipeline also runs the format check, the release-consistency gate, lint, 
 
 ---
 
-## 🎴 Recap card (paste into your demo slide)
+## Recap card (paste into your demo slide)
 
 <div align="center">
 
 | # | Capability | One-line proof |
 |---|---|---|
-| 1 | 🩺 Health score | Status bar shows `MEM ●●○○○ 73` |
-| 2 | 💬 `/health` chat command | `@mem /health` returns scored breakdown |
-| 3 | 🔍 RRF + recency search | `@mem /search ... since:30d type:X` |
-| 4 | 🪟 Quick-filter bar | Sidebar funnel → scope/type/tag/days/text chip |
-| 5 | 📌 Pinned tier | Pin a session → it sticks on top + boosts startup brief |
-| 6 | 🧬 Dedup | Re-seed demo → tree count unchanged |
-| 7 | 🔄 Backups | Clear → Restore From Backup → restored |
-| 8 | 📦 Packs | Export → Clear → Import → Uninstall |
-| 9 | 🔌 MCP | `node out/mcpServer.js` → JSON-RPC ack |
-| 10 | 📝 Diff-friendly export | `@mem /export <id>` → byte-stable markdown |
-| 11 | 📊 Eval gate | `Run Retrieval Eval` → recall@5 + MRR table |
-| 12 | 🤝 GitHub-compatible mode | `githubCompatibleMode: true` → 28d + repo scope |
+| 1 | Health score | Status bar shows `MEM ●●○○○ 73` |
+| 2 | `/health` chat command | `@mem /health` returns scored breakdown |
+| 3 | RRF + recency search | `@mem /search ... since:30d type:X` |
+| 4 | Quick-filter bar | Sidebar funnel → scope/type/tag/days/text chip |
+| 5 | Pinned tier | Pin a session → it sticks on top + boosts startup brief |
+| 6 | Dedup | Re-seed demo → tree count unchanged |
+| 7 | Backups | Clear → Restore From Backup → restored |
+| 8 | Packs | Export → Clear → Import → Uninstall |
+| 9 | MCP | `node out/mcpServer.js` → JSON-RPC ack |
+| 10 | Diff-friendly export | `@mem /export <id>` → byte-stable markdown |
+| 11 | Eval gate | `Run Retrieval Eval` → recall@5 + MRR table |
+| 12 | GitHub-compatible mode | `githubCompatibleMode: true` → 28d + repo scope |
 
 </div>
 
@@ -379,6 +379,6 @@ The CI pipeline also runs the format check, the release-consistency gate, lint, 
 
 [← Back to README](../README.md) · [Competitive analysis](COMPARISON.md) · [Report an issue](https://github.com/ITcredibl/ghcp-mem/issues)
 
-<sub>**Demo script for GHCP-MEM v1.24.0** · 878 tests · zero native deps · zero ports · CI ubuntu × windows × node 20 · Prettier-gated</sub>
+<sub>**Demo script for GHCP-MEM v1.24.0** · 881 tests · zero native deps · zero ports · CI ubuntu × windows × node 20 · Prettier-gated</sub>
 
 </div>

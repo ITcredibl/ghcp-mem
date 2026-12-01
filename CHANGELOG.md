@@ -11,6 +11,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
 Shared-store correctness, relevance-driven startup memory, and enterprise model egress. One default changes on purpose; it is listed under Changed.
 
 ### Changed
+- **Enterprise mode encrypts the store at rest by default.** With `ghcpMem.enterpriseMode` on, a `storageEncryption` of `off` resolves to `os-keychain` (AES-256-GCM, key in the OS keychain, automatic migration of an existing plaintext store) unless the admin sets the new `ghcpMem.enterpriseAllowPlaintext`. A one-time notice names the policy and the opt-out; an unavailable keychain keeps the existing fail-closed abort. Closes threat-model item R1 for enterprise mode.
 - **Startup memory is relevance-driven by default.** `ghcpMem.startupEpisodicMode` defaults to `relevant`: a prior session is injected only when it shares a term with the current branch, open files or workspace. Set it to `recent` for the previous behavior. Project rules and consolidated lessons are unchanged.
 - **An invalid committed policy fails closed in the extension.** `.github/memory/policy.json` that does not parse now suspends writes and startup injection, as it already did for MCP reads and writes. Previously the extension ignored it and kept writing.
 - **The shared store file is two-way.** The VS Code extension, the MCP server and the CI seeder read, merge and write `~/.ghcp-mem/sessions.json` under one lock. Memories added by MCP or the seeder appear in VS Code on the next sync, and the reverse. Deletions are tombstones that every writer honours.
@@ -25,6 +26,7 @@ Shared-store correctness, relevance-driven startup memory, and enterprise model 
 - **Agent-facing surfaces respect agent scope and the read policy.** The shared store brings MCP-written memories into VS Code, so the language-model tools (`ghcpMem_search`, `ghcpMem_lessons`) and the startup block written into workspace files now read as an anonymous delegated reader. They skip agent-private memories, lessons built on them, and memories the organization read policy hides from anonymous readers. Human review surfaces (sidebar, `@mem`, inject-into-chat) are unchanged and still show agent-private memories to the local user.
 - The search budget is checked against the complete serialized response for match, weak-match and no-match results at 128, 256, 1200 and the maximum, in both detail modes. A match that cannot fit its budget returns `cannot_fit: true` with a `budget_notice`, instead of an empty match.
 - The shared store lock could be broken while its holder was still working, if the holder kept it longer than 30 seconds, and a writer's release could remove another writer's lock. Locks now carry an owner token and a heartbeat, and both checks compare the owner first.
+- A writer whose lock was broken mid-cycle (an event loop stalled past the staleness limit: laptop sleep, a debugger pause) could still commit, overwriting the merge of the writer that took over. A commit made while holding the lock now re-reads the owner token immediately before the rename and aborts when the lock changed hands, shrinking that clobber window to the stat-before-rename gap (threat-model T27).
 - Interrupted commits left temp files behind, and a commit was not flushed before its rename. Commits are flushed, failed temp files are removed, and abandoned ones are swept under the lock. The MCP server, the CI seeder and the extension now share that one writer.
 - The local semantic provider could not load on Windows: the ONNX runtime's WASM glue was passed as a bare path, which Node's module loader rejects. It is passed as a file URL now. The pinned model passes the four model-gated tests locally on Windows ARM64; the Ubuntu leg has not run this change yet.
 
@@ -32,6 +34,7 @@ Shared-store correctness, relevance-driven startup memory, and enterprise model 
 - Task-context packets (`ghcpMem_compile_context`) carry each remembered memory's source verdict.
 
 ### Added
+- Extension Development Host integration suite (`npm run test:integration`, `@vscode/test-electron`): real activation, capture, persistence and the encrypted at-rest round-trip, in plain and encrypted phases. `activate()` returns a read-only diagnostics handle for it. A non-blocking `integration` CI job runs it on Node 22 under xvfb.
 - Store format 3 journal codec (`src/storeJournal.ts`): header, checksummed records, torn-tail detection and corruption refusal. Design approved by the owner on 2026-11-17. No writer uses it yet, and no user data is migrated.
 - `ghcpMem.startupEpisodicMode` (`relevant`, `recent`, `off`).
 - `ghcpMem.allowModelEgress`: enterprise approval for model compression, `vscode.lm` embeddings and token counting. Enterprise mode keeps them local otherwise.

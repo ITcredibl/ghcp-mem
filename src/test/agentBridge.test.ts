@@ -6,6 +6,22 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { normalizeHook } from '../agentBridge';
 
+test('ciSeeder and agentBridge support --version and --help without reading stdin', () => {
+  for (const script of ['ciSeeder.js', 'agentBridge.js']) {
+    const file = join(__dirname, '..', script);
+    const ver = spawnSync(process.execPath, [file, '--version'], {
+      encoding: 'utf8',
+      timeout: 5000,
+    });
+    assert.equal(ver.status, 0, ver.stderr);
+    assert.match(ver.stdout.trim(), /^\d+\.\d+\.\d+$/);
+    const help = spawnSync(process.execPath, [file, '--help'], { encoding: 'utf8', timeout: 5000 });
+    assert.equal(help.status, 0, help.stderr);
+    assert.match(help.stdout, /Usage:/);
+    assert.equal(help.stderr, '');
+  }
+});
+
 test('harness adapters capture only allowlisted metadata and bind it to a repository', () => {
   for (const [harness, event, payload] of [
     [
@@ -147,4 +163,54 @@ test('ciSeeder does not restore a session that was deleted', (context) => {
   });
   assert.equal(seed.status, 0, seed.stderr);
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).sessions, []);
+});
+
+test('ciSeeder deduplicates observation retries by stable run id while preserving distinct events', (context) => {
+  const directory = mkdtempSync(join(tmpdir(), 'ghcp-mem-seed-idempotency-'));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  const file = join(directory, 'sessions.json');
+  const payload = JSON.stringify({
+    seedLabel: 'production-alert',
+    seedRunId: 'workflow-42-attempt-1',
+    sessions: [],
+    observations: ['same alert text', 'same alert text'],
+  });
+  const command = [join(__dirname, '..', 'ciSeeder.js')];
+  const env = { ...process.env, GHCP_MEM_STORE_PATH: file };
+  const seed = () =>
+    spawnSync(process.execPath, command, {
+      input: payload,
+      encoding: 'utf8',
+      timeout: 10000,
+      env,
+    });
+
+  const first = seed();
+  assert.equal(first.status, 0, first.stderr);
+  const firstObservations = JSON.parse(readFileSync(file, 'utf8')).observations;
+  assert.equal(firstObservations.length, 2, 'identical events in one run remain distinct');
+  assert.notEqual(firstObservations[0].id, firstObservations[1].id);
+
+  const retry = seed();
+  assert.equal(retry.status, 0, retry.stderr);
+  const retriedObservations = JSON.parse(readFileSync(file, 'utf8')).observations;
+  assert.equal(retriedObservations.length, 2, 'replaying the same run must not duplicate events');
+  assert.deepEqual(
+    retriedObservations.map((observation: { id: string }) => observation.id),
+    firstObservations.map((observation: { id: string }) => observation.id),
+  );
+
+  const nextRun = spawnSync(process.execPath, command, {
+    input: JSON.stringify({
+      seedLabel: 'production-alert',
+      seedRunId: 'workflow-42-attempt-2',
+      sessions: [],
+      observations: ['same alert text'],
+    }),
+    encoding: 'utf8',
+    timeout: 10000,
+    env,
+  });
+  assert.equal(nextRun.status, 0, nextRun.stderr);
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).observations.length, 3);
 });

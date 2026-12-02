@@ -9,6 +9,11 @@
  */
 import { registerPlainSuite } from './plainSuite';
 import { registerEncryptedSuite } from './encryptedSuite';
+import {
+  registerInstalledEncryptedSuite,
+  registerInstalledRestartSuite,
+  registerInstalledWriteSuite,
+} from './installedSuite';
 
 type TestFn = () => Promise<void>;
 
@@ -29,6 +34,15 @@ export async function run(): Promise<void> {
       break;
     case 'encrypted':
       registerEncryptedSuite(harness);
+      break;
+    case 'installed-write':
+      registerInstalledWriteSuite(harness);
+      break;
+    case 'installed-restart':
+      registerInstalledRestartSuite(harness);
+      break;
+    case 'installed-encrypted':
+      registerInstalledEncryptedSuite(harness);
       break;
     default:
       throw new Error(`unknown GHCP_MEM_ITEST_PHASE: ${phase}`);

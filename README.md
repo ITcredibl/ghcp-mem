@@ -57,7 +57,7 @@ GHCP-MEM is the memory layer we wanted: local-first, evidence-grounded, self-rou
 
 What you can verify before trusting it:
 
-- **881 tests, zero native dependencies, zero open ports**: `npm install` doesn't compile anything. Source is formatted with Prettier (CI-enforced via `format:check`) so reviewers see real code, not bundle output. Auditable in an afternoon.
+- **894 tests, zero native dependencies, zero open ports**: `npm install` doesn't compile anything. Source is formatted with Prettier (CI-enforced via `format:check`) so reviewers see real code, not bundle output. Auditable in an afternoon.
 - **Documented, versioned engineering phases**, each with grounded design rationale in the [CHANGELOG](https://github.com/ITcredibl/ghcp-mem/blob/main/CHANGELOG.md).
 - **An evidence-citation gate in the compressor**: the LM cannot emit a decision without pointing at the captured event that produced it. Hallucinated rationale never reaches storage.
 - **An nDCG@K regression gate** runs in CI: if a ranker change regresses retrieval, the build fails.
@@ -616,7 +616,7 @@ GHCP-MEM mirrors memory to `~/.ghcp-mem/sessions.json`. MCP-compatible clients c
 }
 ```
 
-Use **`GHCP-MEM: Show External MCP Client Config`** to get the resolved path on your machine.
+Use **`GHCP-MEM: Show External MCP Client Config`** to get the resolved path on your machine. For operator diagnostics, run `node /path/to/extension/out/mcpServer.js --help` or `--version`; both print immediately without entering stdio JSON-RPC mode.
 
 **Exposed MCP tools (27 total — 18 memory, 9 task):**
 
@@ -676,11 +676,12 @@ echo '...' | npx ghcp-mem-ci-seed --seed-label=prod-alert
     }
   ],
   "observations": ["Free-form observation text"],
-  "seedLabel": "prod-alert"  // tagged for easy filtering later
+  "seedLabel": "prod-alert",  // tagged for easy filtering later
+  "seedRunId": "github-actions-run-123-attempt-1"  // stable across retries of this run
 }
 ```
 
-All secrets are automatically redacted using the 30-rule set + any custom rules defined in settings.
+Set `seedRunId` in the payload (or `GHCP_MEM_SEED_RUN_ID` in the environment) to make observation delivery idempotent across retries of that CI run. Use a new ID for each distinct run; separate identical observations within one run are preserved. Without a run ID, observations retain the legacy append-on-each-seed behavior. All secrets are automatically redacted using the 30-rule set + any custom rules defined in settings.
 
 ---
 
@@ -776,4 +777,4 @@ MIT; see [LICENSE](https://github.com/ITcredibl/ghcp-mem/blob/main/LICENSE).
 
 [Report a bug](https://github.com/ITcredibl/ghcp-mem/issues) · [Request a feature](https://github.com/ITcredibl/ghcp-mem/issues) · [Live demo](https://github.com/ITcredibl/ghcp-mem/blob/main/docs/DEMO.md) · [Compare memory tools](https://github.com/ITcredibl/ghcp-mem/blob/main/docs/COMPARISON.md) · [Uninstall guide](https://github.com/ITcredibl/ghcp-mem/blob/main/docs/UNINSTALL.md) · [Configuration reference](https://github.com/ITcredibl/ghcp-mem/blob/main/docs/CONFIGURATION.md) · [Contributing](https://github.com/ITcredibl/ghcp-mem/blob/main/CONTRIBUTING.md) · [Security policy](https://github.com/ITcredibl/ghcp-mem/blob/main/SECURITY.md)
 
-<sub>**v1.25.0** · local-first engineering context and governed task continuity</sub>
+<sub>**v1.26.0** · local-first engineering context and governed task continuity</sub>

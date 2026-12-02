@@ -44,6 +44,7 @@ import { computeHealth, formatHealthMarkdown, fillGlyph } from './health';
 import { buildPack, parsePack, importPack, uninstallPack, listInstalledPacks } from './packs';
 import { AutosaveTrigger } from './autosave';
 import { MemoryTimelinePanel } from './timelinePanel';
+import { buildEntityRecord } from './entity';
 import { SessionCodeLensProvider } from './sessionCodeLens';
 import { refreshPolicyRedactionRules } from './policySource';
 import { getRepoScope, getRepoScopeSync } from './repoScope';
@@ -166,6 +167,24 @@ export interface GhcpMemDiagnostics {
     mode: EncryptionMode | 'off';
     persistedSessionCount: number | null;
   }>;
+  /**
+   * Exercise the read paths behind /search, /recent, /timeline and /entity.
+   * Present only when the host carries the integration-test marker
+   * (GHCP_MEM_ITEST_PHASE): extension exports are readable by every
+   * co-installed extension, and on an encrypted store an unconditional
+   * content probe would hand out plaintext the disk no longer shows.
+   */
+  probeRetrieval?(
+    query: string,
+    entityKey: string,
+  ): {
+    searchCount: number;
+    recentCount: number;
+    timelineCount: number;
+    entitySessionCount: number;
+  };
+  /** Run an allowlisted read-only @mem command with a deterministic LM stub. Test hosts only (see probeRetrieval). */
+  probeChatParticipant?(command: string, prompt: string, modelResponse?: string): Promise<string>;
 }
 
 export async function activate(
@@ -1938,6 +1957,27 @@ function buildActivationDiagnostics(context: vscode.ExtensionContext): GhcpMemDi
         persistedSessionCount: Array.isArray(plain?.sessions) ? plain.sessions.length : null,
       };
     },
+    // Content-returning probes exist only in an integration-test host: any
+    // co-installed extension can call activate()'s exports, and with
+    // storageEncryption on these would return plaintext memory that the
+    // disk no longer exposes. The EDH runner and the VSIX smoke both set
+    // GHCP_MEM_ITEST_PHASE; a production host never does.
+    ...(process.env.GHCP_MEM_ITEST_PHASE
+      ? {
+          probeRetrieval(query: string, entityKey: string) {
+            const entity = buildEntityRecord(entityKey, store.getAllSessions());
+            return {
+              searchCount: store.search(query, {}, 5).length,
+              recentCount: store.getRecentSessions(5).length,
+              timelineCount: store.timeline(Date.now(), 24 * 30, 5).length,
+              entitySessionCount: entity?.sessionCount ?? 0,
+            };
+          },
+          async probeChatParticipant(command: string, prompt: string, modelResponse?: string) {
+            return provider.handleReadOnlyForDiagnostics(command, prompt, modelResponse);
+          },
+        }
+      : {}),
   };
 }
 

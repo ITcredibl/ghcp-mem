@@ -138,4 +138,47 @@ export function registerPlainSuite(t: Harness): void {
     assert.ok(report.includes('(fallback)'), 'context report should surface the fallback mode');
     assert.ok(report.includes('seed0.ts'), 'context report should list the captured key files');
   });
+
+  t.test('search, recent, timeline and entity read paths return the captured memory', async () => {
+    const ext = await waitForActivation();
+    const api = ext.exports as GhcpMemDiagnostics | undefined;
+    const probe = api?.probeRetrieval?.('seed0', 'seed0.ts');
+    assert.ok(probe, 'activation diagnostics did not expose a retrieval probe');
+    assert.ok(probe.searchCount > 0, `search missed captured memory: ${JSON.stringify(probe)}`);
+    assert.ok(probe.recentCount > 0, `recent missed captured memory: ${JSON.stringify(probe)}`);
+    assert.ok(probe.timelineCount > 0, `timeline missed captured memory: ${JSON.stringify(probe)}`);
+    assert.ok(
+      probe.entitySessionCount > 0,
+      `entity missed captured memory: ${JSON.stringify(probe)}`,
+    );
+  });
+
+  t.test('@mem read-only commands run through a deterministic LM stub', async () => {
+    const ext = await waitForActivation();
+    const api = ext.exports as GhcpMemDiagnostics | undefined;
+    assert.ok(api?.probeChatParticipant, 'activation diagnostics did not expose the chat probe');
+
+    const probeChat = api.probeChatParticipant.bind(api);
+    const searchOutput = await probeChat('search', 'seed0');
+    assert.ok(searchOutput.includes('seed0.ts'), `search output missed memory: ${searchOutput}`);
+
+    const answer = await probeChat('ask', 'what changed seed0.ts?', 'stubbed LM answer for seed0');
+    assert.ok(answer.includes('Memory Answer'), `ask output missing header: ${answer}`);
+    assert.ok(
+      answer.includes('stubbed LM answer for seed0'),
+      `ask output missing stubbed LM response: ${answer}`,
+    );
+  });
+
+  t.test('MCP config, diagnostics and visual timeline commands render successfully', async () => {
+    await waitForActivation();
+    await vscode.commands.executeCommand('ghcpMem.showMcpInfo');
+    const configDoc = vscode.window.activeTextEditor?.document.getText();
+    assert.ok(configDoc, 'MCP config command did not open a document');
+    assert.ok(configDoc.includes('Connect External MCP Clients to GHCP-MEM'));
+    assert.ok(configDoc.includes('out/mcpServer.js'), 'MCP config omitted the bundled server path');
+
+    await vscode.commands.executeCommand('ghcpMem.diagnose');
+    await vscode.commands.executeCommand('ghcpMem.openTimeline');
+  });
 }

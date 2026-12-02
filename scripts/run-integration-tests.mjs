@@ -28,6 +28,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runTests } from '@vscode/test-electron';
+import { createQuietHostStream } from './quiet-host-stream.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -127,6 +128,8 @@ try {
         extensionDevelopmentPath: repoRoot,
         extensionTestsPath,
         launchArgs: launchArgs(profile),
+        stdout: createQuietHostStream(process.stdout),
+        stderr: createQuietHostStream(process.stderr),
         extensionTestsEnv: {
           GHCP_MEM_ITEST_PHASE: phase,
           HOME: profile.home,

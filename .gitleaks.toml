@@ -29,6 +29,10 @@ paths = [
   # - v1_13_hardening.test.ts: adversarial redactor corpus (cloud IDs, PATs).
   # Filename-anchored so the compiled out/ + out-test/ copies are covered too.
   '''(^|/)bench-real\.js$''',
+  # v1.26.0: smoke-mcp.mjs stores an sk-proj-shaped canary through the
+  # INSTALLED MCP server and asserts the persisted file holds only the
+  # redaction tag — the regression gate for the v1.25.0 review's finding.
+  '''(^|/)smoke-mcp\.mjs$''',
   '''(^|/)gitHistorySeeder\.test\.(ts|js)$''',
   '''(^|/)mcpServer\.test\.(ts|js)$''',
   '''(^|/)agentCheckpoint\.test\.(ts|js)$''',

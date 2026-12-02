@@ -119,6 +119,38 @@ export function negotiateProtocolVersion(requested: unknown): string {
     ? requested
     : SUPPORTED_PROTOCOL_VERSIONS[0];
 }
+
+/** Validate the optional launcher identity before accepting any JSON-RPC traffic. */
+export function validateLauncherIdentity(raw: unknown): string | undefined {
+  if (raw === undefined || raw === '') return undefined;
+  const author = parseAuthor(raw);
+  return `${author.kind}:${author.name}`;
+}
+
+/** Handle operator-facing CLI info flags without entering the stdio JSON-RPC loop. */
+export function mcpCliResponse(args: readonly string[]): string | undefined {
+  if (args.includes('--help') || args.includes('-h')) {
+    return [
+      `${SERVER_NAME} ${SERVER_VERSION} — GHCP-MEM stdio MCP server`,
+      '',
+      'Usage:',
+      '  ghcp-mem-mcp                 Start the JSON-RPC MCP server on stdio',
+      '  ghcp-mem-mcp --version       Print the server version',
+      '  ghcp-mem-mcp --help          Show this help',
+      '',
+      `Surface: ${TOOLS.length} tools, ${RESOURCES.length} resources, ${PROMPTS.length} prompts`,
+      `Protocols: ${SUPPORTED_PROTOCOL_VERSIONS.join(', ')}`,
+      '',
+      'Common launcher environment:',
+      '  GHCP_MEM_ALLOW_MCP_WRITE=true   Enable write tools (default: read-only)',
+      '  GHCP_MEM_AGENT_ID=kind:name     Attributed identity, e.g. claude:reviewer',
+      '  GHCP_MEM_REPO_SCOPE=owner/repo  Pin reads to one repository',
+      '  GHCP_MEM_KEY=<64 hex chars>     Decrypt an encrypted store',
+    ].join('\n');
+  }
+  if (args.includes('--version') || args.includes('-v')) return SERVER_VERSION;
+  return undefined;
+}
 const SERVER_NAME = 'ghcp-mem';
 // MCP write tools (store/delete/correct/retract/supersede) are OFF by default
 // (v1.10.2). External clients (Cursor, Cline, Claude Desktop) that spawn the
@@ -146,14 +178,22 @@ export function redactPersistedStrings<T extends Record<string, unknown>>(
   const out = { ...fields } as Record<string, unknown>;
   for (const [k, v] of Object.entries(fields)) {
     if (typeof v === 'string') {
-      const r = redact(v, { redactSecrets: true, honorPrivateTags: true });
+      // detectHighEntropy is on unconditionally here: this is the boundary
+      // where external agents hand us arbitrary text, the stand-alone server
+      // has no user settings to consult, and entropy is the only net under a
+      // key format no named rule knows yet.
+      const r = redact(v, { redactSecrets: true, honorPrivateTags: true, detectHighEntropy: true });
       out[k] = r.text;
       count += r.redactionCount;
     } else if (Array.isArray(v)) {
       const arr: string[] = [];
       for (const item of v) {
         if (typeof item !== 'string') continue;
-        const r = redact(item, { redactSecrets: true, honorPrivateTags: true });
+        const r = redact(item, {
+          redactSecrets: true,
+          honorPrivateTags: true,
+          detectHighEntropy: true,
+        });
         arr.push(r.text);
         count += r.redactionCount;
       }
@@ -1126,7 +1166,8 @@ async function saveDatabase(db: StoredDatabase): Promise<void> {
   const dir = join(p, '..');
   await fs.mkdir(dir, { recursive: true });
   db.lastUpdated = Date.now();
-  let payload = serializeDb(db, undefined, undefined);
+  const envKey = storeKeyFromEnv();
+  let payload = serializeDb(db, envKey, envKey ? 'os-keychain' : undefined);
   try {
     const original = await fs.readFile(p, 'utf8');
     const header = parseEnvelopeHeader(original);
@@ -2042,6 +2083,20 @@ async function dispatch(req: JsonRpcRequest): Promise<JsonRpcResponse | undefine
 }
 
 function main(): void {
+  const cliResponse = mcpCliResponse(process.argv.slice(2));
+  if (cliResponse !== undefined) {
+    process.stdout.write(cliResponse + '\n');
+    return;
+  }
+  try {
+    validateLauncherIdentity(process.env.GHCP_MEM_AGENT_ID);
+  } catch (err) {
+    process.stderr.write(
+      `[ghcp-mem-mcp] invalid GHCP_MEM_AGENT_ID: ${err instanceof Error ? err.message : String(err)}\n`,
+    );
+    process.exitCode = 1;
+    return;
+  }
   const rl = createInterface({ input: process.stdin });
   let pending = 0;
   let requests: Promise<void> = Promise.resolve();

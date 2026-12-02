@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { createCheckpoint } from './agentCheckpoint';
 import { redact } from './redactor';
+import { printCliInfo } from './cliInfo';
 import type { CompressedSession } from './types';
 
 export function normalizeHook(
@@ -61,6 +62,23 @@ export function normalizeHook(
 }
 
 async function main(): Promise<void> {
+  if (
+    printCliInfo(process.argv.slice(2), {
+      name: 'ghcp-mem-agent',
+      tagline: 'GHCP-MEM agent checkpoint & hook bridge',
+      usage: [
+        '  ghcp-mem-agent checkpoint < input.json',
+        '  ghcp-mem-agent hook <copilot|claude> <event> < input.json',
+        '  ghcp-mem-agent --version',
+        '  ghcp-mem-agent --help',
+      ],
+      env: [
+        '  GHCP_MEM_ALLOW_HOOK_CAPTURE=true   Enable hook capture (default: no-op)',
+        '  GHCP_MEM_REPO_SCOPE=owner/repo     Required repository scope for hooks',
+      ],
+    })
+  )
+    return;
   let input = '';
   for await (const chunk of process.stdin) {
     input += String(chunk);

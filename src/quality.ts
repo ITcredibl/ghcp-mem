@@ -84,6 +84,35 @@ function isContentFree(session: CompressedSession): boolean {
   );
 }
 
+/**
+ * Ceiling for passive micro-sessions (v1.26.0): zero files edited, nothing
+ * decided or solved, and barely any events — a tab close, a lone git-status
+ * check. These used to clear the injection floor on incidental signals alone
+ * (keyFiles from file_close, a long auto-summary, a known chore type) and
+ * filled the auto-injected brief with noise. Below the default
+ * qualityFloor (0.3), so they are flagged lowQuality and never injected;
+ * they stay on disk for audit unless qualityPersistFloor drops them.
+ *
+ * Research sessions are deliberately spared: reading widely produces many
+ * events and key files, which fails the thresholds below. A pre-v1.26
+ * session has no editedFileCount — unknown activity is never treated as
+ * passive.
+ */
+const PASSIVE_SESSION_CEILING = 0.25;
+const PASSIVE_MAX_EVENTS = 4;
+const PASSIVE_MAX_KEY_FILES = 2;
+
+function isPassiveMicroSession(session: CompressedSession): boolean {
+  return (
+    session.editedFileCount === 0 &&
+    (session.decisions?.length ?? 0) === 0 &&
+    (session.problemsSolved?.length ?? 0) === 0 &&
+    (session.outcomes?.length ?? 0) === 0 &&
+    (session.rawEventCount ?? 0) <= PASSIVE_MAX_EVENTS &&
+    (session.keyFiles?.length ?? 0) <= PASSIVE_MAX_KEY_FILES
+  );
+}
+
 export function scoreSessionQuality(session: CompressedSession): QualityResult {
   let score = 0;
   const reasons: string[] = [];
@@ -97,6 +126,12 @@ export function scoreSessionQuality(session: CompressedSession): QualityResult {
     score = CONTENT_FREE_CEILING;
     reasons.push(
       `capped at ${CONTENT_FREE_CEILING}: single editor event with no decisions, problems, key files or outcomes`,
+    );
+  }
+  if (isPassiveMicroSession(session) && score > PASSIVE_SESSION_CEILING) {
+    score = PASSIVE_SESSION_CEILING;
+    reasons.push(
+      `capped at ${PASSIVE_SESSION_CEILING}: no files edited, nothing decided or solved, ≤${PASSIVE_MAX_EVENTS} events`,
     );
   }
   return { score: Math.min(1, Math.max(0, score)), reasons };

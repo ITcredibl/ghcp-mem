@@ -260,6 +260,7 @@ ${eventLog}`;
     }
 
     const keyFileHashes = collectKeyFileHashes(keyFiles, events);
+    const editedFileCount = countEditedFiles(events);
     const confidence = computeConfidence({
       mode: 'lm',
       redactionCount: captureRedactionCount,
@@ -267,6 +268,7 @@ ${eventLog}`;
       decisionEvidence,
       problemEvidence,
       ruleAgrees: ruleInferred !== 'unknown' && ruleInferred === observationType,
+      editedFileCount,
     });
 
     return {
@@ -282,6 +284,7 @@ ${eventLog}`;
       decisions,
       problemsSolved,
       rawEventCount: events.length,
+      editedFileCount,
       userTags: [],
       redactionCount: captureRedactionCount,
       contentHash: computeContentHash({ summary, keyFiles, keyTopics, decisions, problemsSolved }),
@@ -384,6 +387,7 @@ ${eventLog}`;
     const summary = parts.join('. ') + '.';
     const keyFiles = Array.from(files).slice(0, 10);
     const keyFileHashes = collectKeyFileHashes(keyFiles, events);
+    const editedFileCount = countEditedFiles(events);
     const confidence = computeConfidence({
       mode: 'fallback',
       redactionCount: captureRedactionCount,
@@ -391,6 +395,7 @@ ${eventLog}`;
       decisionEvidence: [],
       problemEvidence: [],
       ruleAgrees: ruleInferred !== 'unknown' && ruleInferred === type,
+      editedFileCount,
     });
 
     return {
@@ -406,6 +411,7 @@ ${eventLog}`;
       decisions: [],
       problemsSolved: [],
       rawEventCount: events.length,
+      editedFileCount,
       userTags: [],
       redactionCount: captureRedactionCount,
       contentHash: computeContentHash({
@@ -653,6 +659,12 @@ export function computeConfidence(input: {
   decisionEvidence: Evidence[][];
   problemEvidence: Evidence[][];
   ruleAgrees: boolean;
+  /**
+   * Distinct files actually edited (v1.26.0). Before this input existed,
+   * a tab-closing micro-session and a multi-file working session both
+   * landed on the same flat 0.60 — confidence now tracks real activity.
+   */
+  editedFileCount?: number;
 }): number {
   let score = 0.5;
   const allClaimEvidence = [...input.decisionEvidence, ...input.problemEvidence];
@@ -665,9 +677,25 @@ export function computeConfidence(input: {
   if (distinctFiles.size >= 2) score += 0.2;
   if (input.mode === 'lm') score += 0.1;
   if (input.ruleAgrees) score += 0.1;
+  if (input.editedFileCount !== undefined) {
+    if (input.editedFileCount >= 3) score += 0.15;
+    else if (input.editedFileCount >= 1) score += 0.1;
+    else if (allClaimEvidence.length === 0) score -= 0.15; // passive: nothing edited, nothing claimed
+  }
   if (input.redactionCount > 5) score -= 0.2;
   if (input.eventLogTruncated) score -= 0.1;
   return Math.max(0, Math.min(1, Number(score.toFixed(3))));
+}
+
+/** Distinct files with real edit events — the activity signal behind editedFileCount. */
+export function countEditedFiles(events: SessionEvent[]): number {
+  const edited = new Set<string>();
+  for (const e of events) {
+    if (e.type !== 'file_edit') continue;
+    const p = (e.data as FileEditData | undefined)?.filePath;
+    if (p) edited.add(p);
+  }
+  return edited.size;
 }
 
 /** Format a single event into a one-line log entry (sans evidence prefix). */

@@ -68,8 +68,10 @@ npm run watch          # incremental build in watch mode
 ## 3. Running tests
 
 ```bash
-npm test                  # full test suite (881 tests)
+npm test                  # full test suite (894 tests)
 npm run test:tasks        # focused task continuity and recovery checks
+npm run test:integration  # real Extension Development Host checks
+npm run package:smoke     # package, install and restart-test the exact VSIX
 npm run lint              # ESLint
 npx tsc --noEmit          # type-check without emitting
 ```
@@ -102,6 +104,8 @@ npm run eval:frozen            # frozen validation set
 npm run bench                  # search must stay < 50ms warm p99 at 1k sessions
 npm run bundle:prod            # esbuild production bundle
 npx @vscode/vsce package       # .vsix must build without warnings
+npm run package:smoke          # exact installed artifact + restart persistence
+                               # CI runs it on ubuntu (xvfb), windows and macOS
 ```
 
 PRs that break any gate will not be merged.

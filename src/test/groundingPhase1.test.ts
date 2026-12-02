@@ -189,6 +189,41 @@ test('computeConfidence — base lm path with multi-file evidence + rule agree �
   assert.ok(c >= 0.89 && c <= 0.91, `expected ~0.9, got ${c}`);
 });
 
+test('computeConfidence — activity differentiates: passive micro vs multi-file work (v1.26.0)', () => {
+  // Before editedFileCount, both of these landed on the same flat 0.60.
+  const microChore = computeConfidence({
+    mode: 'lm',
+    redactionCount: 0,
+    eventLogTruncated: false,
+    decisionEvidence: [],
+    problemEvidence: [],
+    ruleAgrees: false,
+    editedFileCount: 0,
+  });
+  const workingSession = computeConfidence({
+    mode: 'lm',
+    redactionCount: 0,
+    eventLogTruncated: false,
+    decisionEvidence: [],
+    problemEvidence: [],
+    ruleAgrees: false,
+    editedFileCount: 3,
+  });
+  assert.ok(microChore < 0.5, `passive session should sit below base, got ${microChore}`);
+  assert.ok(workingSession >= 0.7, `multi-file work should rise, got ${workingSession}`);
+  assert.ok(workingSession - microChore >= 0.25, 'activity must separate the two clearly');
+  // Pre-v1.26 callers that pass no editedFileCount keep the old formula exactly.
+  const legacy = computeConfidence({
+    mode: 'lm',
+    redactionCount: 0,
+    eventLogTruncated: false,
+    decisionEvidence: [],
+    problemEvidence: [],
+    ruleAgrees: false,
+  });
+  assert.equal(legacy, 0.6);
+});
+
 test('computeConfidence — fallback mode + truncation + heavy redaction floors near zero', () => {
   const c = computeConfidence({
     mode: 'fallback',

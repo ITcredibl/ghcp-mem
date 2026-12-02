@@ -10,6 +10,7 @@ import {
   _setNeuralStateForTest,
   searchSessions,
   timelineSessions,
+  validateLauncherIdentity,
   TOOLS,
   redactPersistedStrings,
 } from '../mcpServer';
@@ -18,6 +19,116 @@ import { ReadContext } from '../readAuthorization';
 import { deriveRepoScopeFromDirectory } from '../repoScopeCore';
 import { semanticTextSignature } from '../textSignature';
 import { estimatedContextTokens } from '../contextBudget';
+
+test('mcpServer — launcher identity is validated before serving requests', () => {
+  assert.equal(validateLauncherIdentity('claude:reviewer'), 'claude:reviewer');
+  assert.equal(validateLauncherIdentity(undefined), undefined);
+  assert.throws(() => validateLauncherIdentity('reviewer'), /expected "<kind>:<name>"/);
+});
+
+test('mcpServer — malformed launcher identity exits before JSON-RPC startup', () => {
+  const child = spawnSync(process.execPath, [join(__dirname, '..', 'mcpServer.js')], {
+    input: `${JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2026-07-28' },
+    })}\n`,
+    encoding: 'utf8',
+    timeout: 10000,
+    env: { ...process.env, GHCP_MEM_AGENT_ID: 'reviewer' },
+  });
+  assert.equal(child.status, 1);
+  assert.equal(child.stdout, '');
+  assert.match(child.stderr, /invalid GHCP_MEM_AGENT_ID.*kind>:<name/);
+  assert.doesNotMatch(child.stderr, /listening on stdio/);
+});
+
+test('mcpServer — --version and --help work without stdio startup or launcher identity', () => {
+  const server = join(__dirname, '..', 'mcpServer.js');
+  const env = { ...process.env, GHCP_MEM_AGENT_ID: 'not-an-identity' };
+  const version = spawnSync(process.execPath, [server, '--version'], {
+    encoding: 'utf8',
+    timeout: 10000,
+    env,
+  });
+  assert.equal(version.status, 0, version.stderr);
+  assert.match(version.stdout.trim(), /^\d+\.\d+\.\d+$/);
+  assert.equal(version.stderr, '');
+
+  const help = spawnSync(process.execPath, [server, '--help'], {
+    encoding: 'utf8',
+    timeout: 10000,
+    env,
+  });
+  assert.equal(help.status, 0, help.stderr);
+  assert.match(help.stdout, /Usage:/);
+  assert.match(help.stdout, /GHCP_MEM_AGENT_ID=kind:name/);
+  assert.match(help.stdout, /27 tools, 5 resources, 4 prompts/);
+  assert.equal(help.stderr, '');
+});
+
+test('mcpServer — GHCP_MEM_KEY encrypts a newly created store and fails closed on wrong key', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ghcp-mem-mcp-newenc-'));
+  const file = join(dir, 'sessions.json');
+  const rightKey = generateKey().toString('hex');
+  const wrongKey = generateKey().toString('hex');
+  try {
+    const storeRes = runMcp(
+      mcpEnv({
+        GHCP_MEM_STORE_PATH: file,
+        GHCP_MEM_ALLOW_MCP_WRITE: 'true',
+        GHCP_MEM_READONLY: 'false',
+        GHCP_MEM_KEY: rightKey,
+      }),
+      [
+        {
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: {
+            name: 'ghcpMem_store',
+            arguments: { summary: 'encrypted bootstrap secret note' },
+          },
+        },
+      ],
+    );
+    assert.ok(JSON.parse(storeRes.get(1).result.content[0].text).stored);
+    const raw = readFileSync(file, 'utf8');
+    assert.ok(
+      isEncryptedEnvelope(raw),
+      'newly created store must be encrypted when GHCP_MEM_KEY is set',
+    );
+    assert.ok(!raw.includes('encrypted bootstrap secret note'), 'plaintext leaked to disk');
+
+    const badRead = runMcp(
+      mcpEnv({
+        GHCP_MEM_STORE_PATH: file,
+        GHCP_MEM_ALLOW_MCP_WRITE: 'true',
+        GHCP_MEM_READONLY: 'false',
+        GHCP_MEM_KEY: wrongKey,
+      }),
+      [
+        {
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name: 'ghcpMem_search', arguments: { query: 'encrypted bootstrap' } },
+        },
+        {
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'tools/call',
+          params: { name: 'ghcpMem_store', arguments: { summary: 'must be suspended' } },
+        },
+      ],
+    );
+    assert.equal(JSON.parse(badRead.get(1).result.content[0].text).count, 0);
+    assert.match(badRead.get(2).error?.message ?? '', /writes are suspended/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 function mkSession(o: any = {}) {
   return {
@@ -145,6 +256,24 @@ test('mcpServer.redactPersistedStrings — masks an AWS key in summary', () => {
   assert.match(redacted.summary as string, /\[REDACTED:aws-access-key\]/);
   assert.deepEqual(redacted.keyFiles, ['ci/setup.sh']);
   assert.ok(count >= 1, 'redactionCount should reflect the AWS hit');
+});
+
+test('mcpServer.redactPersistedStrings — masks sk-proj keys and unknown high-entropy tokens', () => {
+  // v1.25.0 review finding: sk-proj keys stored through MCP survived redaction.
+  // Two layers now stop this: the widened openai-key rule, and entropy
+  // detection being unconditionally on at the MCP persist boundary.
+  const projKey = 'sk-proj-' + 'x7K2mQ9pL4nR8vT3wY6zB1cD5fG0hJ_aS-dF9gH2jK4lM6nP8qR0sT2uV4wX6yZ8';
+  const unknownFormat = 'xq_' + 'Zk9mP2vQ8rT4wY7nB3cJ6fH1gL5dS0aXe9uI4oK8pM2tR6yV';
+  const { redacted, count } = redactPersistedStrings({
+    summary: `rotated ${projKey} in staging`,
+    decisions: [`park ${unknownFormat} in the vault`],
+  });
+  assert.doesNotMatch(redacted.summary as string, /sk-proj/, 'sk-proj key leaked');
+  assert.match(redacted.summary as string, /\[REDACTED:openai-key\]/);
+  const decs = redacted.decisions as string[];
+  assert.doesNotMatch(decs[0], /xq_Zk9mP2vQ8rT4wY7nB3cJ6fH1gL5dS0aXe9uI4oK8pM2tR6yV/);
+  assert.match(decs[0], /\[REDACTED:high-entropy\]/, 'entropy net must be on at the MCP boundary');
+  assert.ok(count >= 2);
 });
 
 test('mcpServer.redactPersistedStrings — masks secrets inside an array', () => {

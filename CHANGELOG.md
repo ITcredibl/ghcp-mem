@@ -6,6 +6,31 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [1.26.0] — 2026-12-02
+
+Signal-to-noise release: the capture pipeline stops remembering noise, the privacy boundary closes the independently reported redaction gap, and the release itself is now gated on the exact artifact users install.
+
+### Security
+- **The sk-proj redaction gap is closed, at two layers.** An independent review of v1.25.0 stored two `sk-proj-…`-shaped keys through MCP and read them back intact. Root cause: the `openai-key` rule's character class predated hyphenated key bodies, and the MCP persist path ran without entropy detection. The rule now covers `sk-proj-` / `sk-svcacct-` / `sk-admin-` bodies, and `detectHighEntropy` is unconditionally on at the MCP boundary — the one place external agents hand us arbitrary text. Regression tests pin both layers, and the installed-VSIX smoke stores an sk-proj canary through the real shipped server and asserts only the redaction tag reaches disk.
+
+### Changed
+- **Passive micro-sessions no longer reach the injected brief.** A session with zero files edited, nothing decided or solved and at most a handful of events — closing a tab, a lone git-status check — is capped below the injection floor, flagged `lowQuality`, and kept on disk for audit only. Zero-edit research sessions with real depth are deliberately spared, and pre-1.26 sessions (no activity stamp) are never treated as passive.
+- **Confidence now tracks activity instead of flattening at 0.60.** Sessions carry `editedFileCount`; `computeConfidence` rewards multi-file work and penalises sessions that edited nothing and claimed nothing. A tab-close chore and a three-file working session no longer share a score.
+- **Startup injection is ordered by salience, not recency alone.** Candidate scoring now blends quality score and confidence with recency, importance and task relevance — a substantive session from last week outranks this morning's thin one.
+- **The injected guidance text is half its former size.** The routing primer and the untrusted-content preamble (attached to every Copilot turn via `applyTo: "**"`) carry the same routing rules and the same security fence in roughly half the lines. Verified single-attachment: one writer per consumer, and the chat participant never re-injects per request.
+
+### Added
+- **Installed-VSIX smoke pipeline** (`npm run package:smoke`, CI matrix on ubuntu/windows/macos): packages the exact vsix, gates its payload against an explicit allowlist, installs it into a sandboxed VS Code, and re-runs the write / restart-persistence / encrypted phases against the installed artifact. The installed MCP server is smoke-tested for protocol shape, the 27-tool catalog, sk-proj redaction, the encryption envelope and wrong-key fail-closed behaviour.
+- **Extension Host retrieval and chat probes** behind the activation diagnostics handle — present **only in integration-test hosts** (`GHCP_MEM_ITEST_PHASE`): extension exports are readable by every co-installed extension, and on an encrypted store an unconditional content probe would hand out plaintext the disk no longer shows.
+- **CLI ergonomics**: `ghcp-mem-agent` and `ghcp-mem-ci-seed` answer `--version`/`--help` without waiting on stdin (shared `cliInfo` module).
+- **Idempotent CI seeding**: a stable `seedRunId` (flag or `GHCP_MEM_SEED_RUN_ID`) makes observation retries deduplicate; the id includes payload position, so a reordered payload re-seeds — the contract is retries of the same payload.
+- VS Code host-noise filtering in the integration runners, so CI logs show test output instead of AgentHost chatter.
+
+### Test count
+894 tests (890 pass; the 4 semantic-model tests skip without local assets and run in CI's pinned-assets job).
+
+---
+
 ## [1.25.0] — 2026-12-01
 
 Shared-store correctness, relevance-driven startup memory, enterprise encryption by default, an Extension Development Host test suite, and a documentation pass that removes the marketing voice. One default changes on purpose; it is listed under Changed.

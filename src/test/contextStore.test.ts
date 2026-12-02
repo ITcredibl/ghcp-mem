@@ -617,3 +617,41 @@ test('enforceRetention: seeded session whose importedAt has ALSO aged out is cul
     'retention still applies once the store-entry age exceeds the window',
   );
 });
+
+test('ContextStore — getStartupCandidates ranks a substantive older session above a fresh thin one (v1.26.0 salience)', async () => {
+  const mem = new InMemoryMemento() as any;
+  const store = new ContextStore(mem);
+  const now = Date.now();
+  const SIX_DAYS = 6 * 86_400_000;
+  // Older but high-signal: strong quality and confidence from real work.
+  await store.addSession({
+    ...makeSession({
+      id: '33333333-3333-4333-8333-333333333333',
+      summary: 'migrated auth storage to envelope encryption with key rotation',
+      startTime: now - SIX_DAYS,
+      endTime: now - SIX_DAYS,
+    }),
+    qualityScore: 0.9,
+    confidence: 0.9,
+  });
+  // Fresh but thin: this morning's near-empty chore.
+  await store.addSession({
+    ...makeSession({
+      id: '44444444-4444-4444-8444-444444444444',
+      summary: 'brief git state check with no further edits recorded in the session',
+      observationType: 'chore',
+      rawEventCount: 3,
+      startTime: now,
+      endTime: now,
+    }),
+    qualityScore: 0.2,
+    confidence: 0.45,
+  });
+  const picks = store.getStartupCandidates(1);
+  assert.equal(picks.length, 1);
+  assert.equal(
+    picks[0].id,
+    '33333333-3333-4333-8333-333333333333',
+    'salience must outrank recency for a thin fresh session',
+  );
+});

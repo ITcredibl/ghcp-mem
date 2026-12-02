@@ -1581,8 +1581,12 @@ export class ContextStore implements vscode.Disposable {
         (s.decisions.length ? 4 : 0) +
         (s.problemsSolved.length ? 4 : 0) +
         (s.observationType !== 'unknown' ? 1 : 0);
+      // v1.26.0: salience, not recency alone — a substantive session from
+      // last week outranks this morning's thin one. Unknown scores (pre-v1.26
+      // sessions) sit at the midpoint rather than being penalised.
+      const salience = (s.qualityScore ?? 0.5) * 8 + (s.confidence ?? 0.5) * 4;
       const relevance = terms ? sessionRelevance(s, terms) * 10 : 0;
-      return { s, score: recency + importance + relevance };
+      return { s, score: recency + importance + salience + relevance };
     });
     scored.sort((a, b) => {
       if (b.score !== a.score) return b.score - a.score;
@@ -1940,6 +1944,7 @@ export class ContextStore implements vscode.Disposable {
         await this.reconcileMirror(false);
       } catch (err) {
         console.warn('[GHCP-MEM] could not read the shared store:', err);
+        this.scheduleDiskSync(MIRROR_RETRY_MS);
       }
     });
   }

@@ -1,6 +1,6 @@
 <div align="center">
 
-# GHCP-MEM v1.25.0 — Live Demo
+# GHCP-MEM v1.26.0 — Live Demo
 
 ### A 6-minute walkthrough that exercises every capability
 
@@ -11,7 +11,7 @@
 </div>
 
 > [!NOTE]
-> **Prereqs:** GHCP-MEM v1.25.0 installed (the locally built VSIX before publication, or Marketplace search **GHCP-MEM** after publication) and VS Code reloaded. Open any workspace. No Azure subscription needed — the Azure steps degrade gracefully if `az` isn't installed or signed in.
+> **Prereqs:** GHCP-MEM v1.26.0 installed (the locally built VSIX before publication, or Marketplace search **GHCP-MEM** after publication) and VS Code reloaded. Open any workspace. No Azure subscription needed — the Azure steps degrade gracefully if `az` isn't installed or signed in.
 
 ---
 
@@ -19,7 +19,7 @@
 
 ```mermaid
 timeline
-    title GHCP-MEM v1.25.0 — 6-minute live demo
+    title GHCP-MEM v1.26.0 — 6-minute live demo
     section 🩺 Health
         0. Sanity check (10s)              : status bar glyph
         1. Seed Azure sessions (15s)       : Seed Azure Demo Sessions
@@ -239,7 +239,7 @@ sequenceDiagram
     participant MCP as 🔌 mcpServer.js
     participant STORE as 🗂️ ~/.ghcp-mem/<br/>sessions.json
     CLI->>MCP: initialize (JSON-RPC, negotiated up to 2026-07-28)
-    MCP-->>CLI: serverInfo { name: ghcp-mem, version: 1.25.0 }
+    MCP-->>CLI: serverInfo { name: ghcp-mem, version: 1.26.0 }
     CLI->>MCP: notifications/initialized
     CLI->>MCP: tools/list
     MCP->>STORE: mtime check (cached)
@@ -334,13 +334,13 @@ Terminal (from the repo root):
 npm test
 ```
 
-You should see **881 tests** (877 pass; the 4 semantic-model tests skip until `scripts/setup-semantic.mjs` installs the assets), including encrypted MCP writes, malformed deletes, bounded retrieval, checkpoint integrity/expiry, metadata-only adapters, matched-run accounting, durable task journals, process races, interruption recovery, scoped resume, verifier policy and owner purge.
+You should see **894 tests** (890 pass; the 4 semantic-model tests skip until `scripts/setup-semantic.mjs` installs the assets), including encrypted MCP writes, malformed deletes, bounded retrieval, checkpoint integrity/expiry, metadata-only adapters, matched-run accounting, durable task journals, process races, interruption recovery, scoped resume, verifier policy and owner purge.
 
 For the task-continuity demo, run `npm run test:tasks`. The scripted workflow starts a shared task under a Copilot-labelled principal, resumes under a Claude-labelled principal, rejects client-supplied privileges, requires an authorized verifier to complete, and checks the public MCP context excludes unrelated repository/branch history. Separate scenarios exercise process interruption and competing writers. These are deterministic protocol tests, not live model demonstrations. Launcher configuration and limitations are documented in the README's Durable Task Continuity section.
 
 ```
-ℹ tests 881
-ℹ pass 877
+ℹ tests 894
+ℹ pass 890
 ℹ fail 0
 ℹ skipped 4
 ```
@@ -379,6 +379,6 @@ The CI pipeline also runs the format check, the release-consistency gate, lint, 
 
 [← Back to README](../README.md) · [Competitive analysis](COMPARISON.md) · [Report an issue](https://github.com/ITcredibl/ghcp-mem/issues)
 
-<sub>**Demo script for GHCP-MEM v1.25.0** · 881 tests · zero native deps · zero ports · CI ubuntu × windows × node 20 · Prettier-gated</sub>
+<sub>**Demo script for GHCP-MEM v1.26.0** · 894 tests · zero native deps · zero ports · CI ubuntu × windows × node 20 · Prettier-gated</sub>
 
 </div>

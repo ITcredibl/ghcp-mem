@@ -20,6 +20,9 @@ node_modules/**
 .cursor/**
 .copilot/**
 .agents/**
+.gitleaks.toml
+.prettierignore
+AGENTS.md
 CLAUDE.md
 .eslintrc.json
 demo/**

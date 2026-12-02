@@ -234,6 +234,13 @@ export interface CompressedSession {
   decisions: string[];
   problemsSolved: string[];
   rawEventCount: number;
+  /**
+   * Distinct files with actual edit events in this session (v1.26.0).
+   * Lets quality/confidence scoring tell a working session from a passive one
+   * (tab closes, a lone git-status check). Undefined on pre-v1.26 sessions —
+   * treated as unknown, never as zero.
+   */
+  editedFileCount?: number;
   userTags: string[];
   redactionCount: number;
   /** SHA-256 of semantic content (summary + keyFiles + decisions + topics) — used for dedup. */

@@ -147,7 +147,11 @@ const RULES: RedactionRule[] = [
   },
   {
     name: 'openai-key',
-    pattern: /\bsk-(?!ant-)[A-Za-z0-9]{20,}\b/g,
+    // Classic sk-… plus the prefixed formats (sk-proj-, sk-svcacct-, sk-admin-),
+    // whose hyphens and underscores the old [A-Za-z0-9] body never matched —
+    // an sk-proj key stored through MCP survived redaction (found in an
+    // independent review of v1.25.0). sk-ant- stays with its own rule.
+    pattern: /\bsk-(?!ant-)[A-Za-z0-9_-]{19,}[A-Za-z0-9]\b/g,
     replacement: (m: string) => hashedTag('openai-key', m),
   },
   // Stripe live keys

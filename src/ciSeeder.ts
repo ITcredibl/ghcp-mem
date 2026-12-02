@@ -23,7 +23,8 @@
  */
 
 import { promises as fs } from 'fs';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
+import { printCliInfo } from './cliInfo';
 import { redact } from './redactor';
 import { sharedStorePath, withFileLock, writeStoreFileAtomic } from './storeFile';
 import {
@@ -43,9 +44,30 @@ interface CISeedPayload {
   observations?: string[];
   /** Label for this seed (e.g., "prod-alert", "staging-test", "infra-change"). */
   seedLabel?: string;
+  /** Stable CI execution id; replays of the same observations are deduplicated. */
+  seedRunId?: string;
 }
 
 async function main(): Promise<void> {
+  if (
+    printCliInfo(process.argv.slice(2), {
+      name: 'ghcp-mem-ci-seed',
+      tagline: 'GHCP-MEM CI memory seeder',
+      usage: [
+        '  cat seed.json | ghcp-mem-ci-seed   Merge sessions from stdin into the store',
+        '  ghcp-mem-ci-seed --version         Print version',
+        '  ghcp-mem-ci-seed --help            Show this help',
+      ],
+      env: [
+        '  GHCP_MEM_STORE_PATH=<path>         Override ~/.ghcp-mem/sessions.json',
+        '  GHCP_MEM_KEY=<64 hex chars>        Encrypt/decrypt an encrypted store',
+        '  GHCP_MEM_SEED_RUN_ID=<stable id>   Dedupe retries of the SAME payload',
+        '                                     (observation ids include position:',
+        '                                     a reordered payload re-seeds).',
+      ],
+    })
+  )
+    return;
   try {
     // Read stdin
     const lines: string[] = [];
@@ -78,6 +100,14 @@ async function main(): Promise<void> {
       console.error('[GHCP-MEM-CI] Payload must have a "sessions" array.');
       process.exit(1);
     }
+    const rawSeedRunId = payload.seedRunId ?? process.env.GHCP_MEM_SEED_RUN_ID;
+    if (
+      rawSeedRunId !== undefined &&
+      (typeof rawSeedRunId !== 'string' || !rawSeedRunId.trim() || rawSeedRunId.length > 300)
+    ) {
+      throw new Error('seedRunId must be a non-empty string of at most 300 characters');
+    }
+    const seedRunId = typeof rawSeedRunId === 'string' ? rawSeedRunId.trim() : undefined;
 
     const storePath = process.env.GHCP_MEM_STORE_PATH ?? sharedStorePath();
     const storeDir = dirname(storePath);
@@ -185,15 +215,25 @@ async function main(): Promise<void> {
 
       // Merge observations (free-form text to be indexed)
       if (payload.observations && Array.isArray(payload.observations)) {
-        for (const obs of payload.observations) {
+        const existingObservationIds = new Set(
+          db.observations!.map((observation) => observation.id),
+        );
+        for (const [index, obs] of payload.observations.entries()) {
           const redacted = redact(obs, { redactSecrets: true, honorPrivateTags: true });
+          const id = seedRunId
+            ? `seed-${createHash('sha256')
+                .update(JSON.stringify([seedLabel, seedRunId, index, redacted.text]))
+                .digest('hex')}`
+            : randomUUID();
+          if (existingObservationIds.has(id)) continue;
           db.observations!.push({
-            id: randomUUID(),
+            id,
             text: redacted.text,
             seedLabel,
             capturedAt: new Date().toISOString(),
             redactionCount: redacted.redactionCount,
           });
+          existingObservationIds.add(id);
         }
       }
 

@@ -50,3 +50,4 @@ ghcp_mem_promo.*
 CLAUDE.md
 .cursor/rules
 .bench-cache/
+*.vsix

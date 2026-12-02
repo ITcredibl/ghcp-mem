@@ -175,3 +175,33 @@ jobs:
       - name: Run Extension Development Host suite
         run: xvfb-run -a npm run test:integration
 
+  package-smoke:
+    name: Installed VSIX smoke (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    permissions:
+      contents: read
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Package, install and restart the exact VSIX (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a npm run package:smoke
+
+      - name: Package, install and restart the exact VSIX (macOS/Windows)
+        if: runner.os != 'Linux'
+        run: npm run package:smoke

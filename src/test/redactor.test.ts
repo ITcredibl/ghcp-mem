@@ -25,6 +25,28 @@ test('redactor — OpenAI-style sk- key', () => {
   assert.match(r.text, /\[REDACTED:openai-key\]/);
 });
 
+test('redactor — OpenAI prefixed key formats (sk-proj, sk-svcacct, sk-admin)', () => {
+  // The v1.25.0 gap: hyphenated bodies escaped the old [A-Za-z0-9] pattern.
+  // Both shapes from the independent review, plus the service-account form.
+  const shapes = [
+    's' + 'k-proj-' + 'Ab3dEfGh1jKlMnOpQrStUvWxYz0123456789AbCd' + 'T3BlbkFJ' + 'Zz9yX8wV7u',
+    's' + 'k-proj-' + 'x7K2mQ9pL4nR8vT3wY6zB1cD5fG0hJ_aS-dF9gH2jK4lM6nP8qR0sT2uV4wX6yZ8',
+    's' + 'k-svcacct-' + 'Qq1Ww2Ee3Rr4Tt5Yy6Uu7Ii8Oo9Pp0AaSsDdFf',
+    's' + 'k-admin-' + 'Zx9Cv8Bn7Mm6Ll5Kk4Jj3Hh2Gg1Ff0DdSsAaQqWw',
+  ];
+  for (const key of shapes) {
+    const r = redact('note ' + key + ' end', OPTS);
+    assert.doesNotMatch(r.text, /sk-(proj|svcacct|admin)/, `leaked: ${r.text}`);
+    assert.match(r.text, /\[REDACTED:openai-key\]/, `wrong rule for: ${key.slice(0, 14)}…`);
+  }
+  // Anthropic keys must still hit their own rule, not this one.
+  const ant = redact('x ' + 's' + 'k-ant-' + 'Ab3dEfGh1jKlMnOpQrStUvWx-yZ_0123', OPTS);
+  assert.match(ant.text, /\[REDACTED:anthropic-key\]/);
+  // Short hyphenated prose starting sk- must not be swallowed.
+  const prose = redact('the sk-learn-model file', OPTS);
+  assert.equal(prose.text, 'the sk-learn-model file');
+});
+
 test('redactor — JWT', () => {
   const jwt = 'eyJhbGciOiJIUzI1NiJ9.' + 'eyJzdWIiOiIxMjM0NTY3ODkwIn0.' + 'abc123DEF456xyz';
   const r = redact('Authorization: Bearer ' + jwt, OPTS);
